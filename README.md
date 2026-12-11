@@ -90,6 +90,13 @@ ruff check profiler tests && ruff format --check profiler tests && mypy profiler
 
 `tests/pcaps` holds the sample captures the tests run against.
 
+## Wireshark plugin
+
+[`wireshark/profiler.lua`](wireshark/README.md) shows the same report in
+Wireshark for every association request, with display filter fields such as
+`profiler.dot11ax == "Supported"` and a report of all clients under
+*Tools → WLAN Pi Profiler*.
+
 ## Standalone builds
 
 `python packaging/build.py` builds a one-file `dist/profiler` (`dist\profiler.exe`

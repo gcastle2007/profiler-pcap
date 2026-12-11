@@ -41,6 +41,11 @@ jobs:
           pip install -r requirements.txt -r extras.txt
           pip install --no-deps .
 
+      # The plugin test needs tshark 4.4+; Ubuntu 24.04 ships 4.2.
+      - name: Install tshark (macOS)
+        if: runner.os == 'macOS'
+        run: brew install wireshark
+
       - name: Lint
         run: |
           ruff check profiler tests

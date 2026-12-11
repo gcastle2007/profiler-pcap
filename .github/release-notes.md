@@ -5,6 +5,7 @@
 | `profiler-windows-x64.exe` | Windows 10/11 x64 |
 | `profiler-macos-arm64.tar.gz` | Macs with Apple silicon (M1 and later) |
 | `profiler-macos-x86_64.tar.gz` | Intel Macs |
+| `profiler.lua` | Wireshark 4.4+ plugin with the same report, see [wireshark/README.md](https://github.com/gcastle2007/profiler-pcap/blob/main/wireshark/README.md) |
 
 `SHA256SUMS.txt` lists the checksums.
 

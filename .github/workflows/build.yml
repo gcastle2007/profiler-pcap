@@ -113,6 +113,7 @@ jobs:
           cp artifacts/profiler-macos-arm64/profiler-macos-arm64.tar.gz assets/
           cp artifacts/profiler-macos-x86_64/profiler-macos-x86_64.tar.gz assets/
           cp artifacts/profiler-windows-x64/profiler.exe assets/profiler-windows-x64.exe
+          cp wireshark/profiler.lua assets/profiler.lua
           (cd assets && sha256sum * > SHA256SUMS.txt)
 
       - name: Publish release
