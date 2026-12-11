@@ -107,7 +107,11 @@ build with `--pdf`, and attaches them to the run:
 | `profiler-macos-x86_64` | Intel Macs |
 | `profiler-windows-x64` | Windows 10/11 x64 |
 
-On macOS, unpack the `.tar.gz` from the artifact zip. The build is not signed
+A `v*` tag that matches `profiler/__version__.py` also publishes the builds
+as a GitHub release, downloadable without signing in:
+https://github.com/gcastle2007/profiler-pcap/releases/latest
+
+On macOS, unpack the `.tar.gz`. The build is not signed
 with an Apple Developer ID or notarized, so Gatekeeper blocks a downloaded
 copy; clear the quarantine flag once, then run it:
 
