@@ -7,7 +7,7 @@
 profiler
 ~~~~~~~~
 
-Wi-Fi client capabilities analyzer for the WLAN Pi
+Wi-Fi client capabilities analyzer for association requests in pcap files
 """
 
 import os
@@ -34,75 +34,19 @@ def handle_broken_pipe() -> None:
     """Install handler to suppress BrokenPipeError traceback"""
     import signal
 
-    # Ignore SIGPIPE (write to closed pipe). SIGPIPE does not exist on Windows,
-    # and this must not break the cross-platform --pcap path.
+    # SIGPIPE does not exist on Windows.
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 
 def main() -> None:
-    """Set up args and start the profiler manager"""
+    """Parse args and run the pcap analysis"""
     handle_broken_pipe()
 
-    from . import helpers, manager
-
-    parser = helpers.setup_parser()
-    args = parser.parse_args()
-
-    if args.command == "test":
-        import subprocess
-
-        if os.geteuid() != 0:
-            print("ERROR: On device tests require root privileges")
-            print("Run with: sudo profiler test")
-            sys.exit(1)
-
-        import profiler.tests.hardware.ondevice
-
-        tests_path = os.path.dirname(profiler.tests.hardware.ondevice.__file__)
-
-        if not os.path.isdir(tests_path):
-            print(f"ERROR: Hardware tests not found at: {tests_path}")
-            sys.exit(1)
-
-        print(f"Running hardware tests from: {tests_path}")
-        print("=" * 70)
-
-        python_exe = sys.executable
-
-        print("\n=== Device installation & interface tests ===\n")
-        result = subprocess.run(
-            [
-                python_exe,
-                "-m",
-                "pytest",
-                "-v",
-                f"{tests_path}/test_health_checks.py",
-                f"{tests_path}/test_interface_staging.py",
-            ],
-            cwd=os.path.dirname(tests_path),
-        )
-
-        print("\n" + "=" * 70)
-        print("Test Summary:")
-        print("=" * 70)
-        if result.returncode == 0:
-            print("Hardware installation & interface tests - PASSED")
-            print("\n🥧 All hardware tests passed!")
-            sys.exit(0)
-        else:
-            print("Hardware installation & interface tests - FAILED")
-            sys.exit(1)
-
-    if "linux" not in sys.platform:
-        if not hasattr(args, "pcap_analysis") or not args.pcap_analysis:
-            sys.exit(
-                f"{os.path.basename(__file__)}: Live capture requires Linux and a capable NIC. "
-                "Use --pcap <file.pcap> for offline analysis on Windows/macOS."
-            )
+    from . import cli
 
     try:
-        manager.start(args)
+        sys.exit(cli.run(sys.argv[1:]))
     except BrokenPipeError:
         sys.exit(0)
 

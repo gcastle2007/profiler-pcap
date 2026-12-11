@@ -23,9 +23,6 @@ class TestProfiler:
     )
     def test_non_utf8_decode(self, expected, pcap):
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
         cap = rdpcap(pcap)
         is_6ghz = False
         ssid, oui, chipset, capabilities = p.analyze_assoc_req(cap[0], is_6ghz)
@@ -67,9 +64,6 @@ class TestProfiler:
     def test_6e_pcap(self):
         pcap = "./tests/pcaps/IntelAX210_Windows10_10-3d-1c-00-00-00_6.0GHz-anonymized.pcap"
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
         cap = rdpcap(pcap)
 
         ssid, oui_manuf, chipset, capabilities = p.analyze_assoc_req(
@@ -93,9 +87,6 @@ class TestProfiler:
     def test_5ghz_pcap(self):
         pcap = "./tests/pcaps/SM-G977U_Android10_RandomizedMAC_26-a0-e2-00-00-00_5.8GHz-anonymized.pcap"
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
         cap = rdpcap(pcap)
 
         ssid, oui_manuf, chipset, capabilities = p.analyze_assoc_req(
@@ -147,9 +138,6 @@ class TestGCMP256CipherRegression:
         """Ensure old standalone 'gcmp256' capability doesn't exist anymore"""
         pcap = "./tests/pcaps/wifi7/OnePlus11_Android15.pcapng"
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(pcap)
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], is_6ghz=False)
@@ -163,9 +151,6 @@ class TestGCMP256CipherRegression:
         """Ensure GCMP-256 is detected in cipher capabilities"""
         pcap = "./tests/pcaps/wifi7/OnePlus11_Android15.pcapng"
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(pcap)
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], is_6ghz=False)
@@ -195,9 +180,6 @@ class TestGCMP256CipherRegression:
         """Ensure cipher capabilities use 'CIPHER-NAME (TYPE)' format"""
         pcap = "./tests/pcaps/wifi7/OnePlus11_Android15.pcapng"
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(pcap)
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], is_6ghz=False)
@@ -220,9 +202,6 @@ class TestGCMP256CipherRegression:
         """Test that multiple pairwise ciphers are comma-separated"""
         pcap = "./tests/pcaps/wifi7/Pixel8_Android16.pcapng"
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(pcap)
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], is_6ghz=False)
@@ -244,9 +223,6 @@ class TestGCMP256CipherRegression:
         """Ensure group_cipher and pairwise_cipher capabilities always exist"""
         pcap = "./tests/pcaps/SM-G977U_Android10_RandomizedMAC_26-a0-e2-00-00-00_5.8GHz-anonymized.pcap"
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(pcap)
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], is_6ghz=False)

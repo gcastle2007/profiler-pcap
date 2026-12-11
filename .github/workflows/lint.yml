@@ -22,26 +22,6 @@ permissions:
   actions: read
 
 jobs:
-  shellcheck:
-    name: shellcheck
-    runs-on: 'ubuntu-24.04-arm'
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
-
-      # Every tracked shell script, plus any tracked executable with a shell
-      # shebang (the profile.d snippets and /usr/bin links are covered by the
-      # latter).
-      - name: Run shellcheck (warning severity)
-        run: |
-          { git ls-files '*.sh'
-            git ls-files -s | awk '$1 == "100755" {print $4}' | xargs -r grep -l '^#!.*sh'
-          } | sort -u | xargs -r shellcheck -S warning
-
   actionlint:
     name: actionlint
     runs-on: 'ubuntu-24.04-arm'
@@ -77,18 +57,3 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           python3 "$RUNNER_TEMP/comment_lint.py" "$BASE_SHA"
-
-  discord-workflow-status:
-    if: ${{ always() && github.repository_owner == 'WLAN-Pi' && ! github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
-    name: Post Workflow Status to Discord
-    needs:
-      - shellcheck
-      - actionlint
-      - comment-lint
-    uses: WLAN-Pi/gh-workflows/.github/workflows/discord-workflow-status.yml@main
-    permissions:
-      actions: read
-      contents: read
-    with:
-      parent_run_id: ${{ github.run_id }}
-    secrets: inherit

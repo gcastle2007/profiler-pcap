@@ -10,36 +10,6 @@ profiler.constants
 define constant values for app
 """
 
-import os
-import sys
-
-LAST_PROFILE_TMP_FILE = "/run/wlanpi-profiler.last_profile"
-SSID_TMP_FILE = "/run/wlanpi-profiler.ssid"
-STATUS_FILE = "/run/wlanpi-profiler.status.json"
-INFO_FILE = "/run/wlanpi-profiler.info.json"
-
-LAST_SESSION_FILE = "/var/lib/wlanpi-profiler/last-session.json"
-
-CONFIG_FILE = "/etc/wlanpi-profiler/config.ini"
-
-DEFAULT_PASSPHRASE = "profiler"
-
-_BIN_DIR = os.path.dirname(sys.executable)
-HOSTAPD_BINARY = os.path.join(_BIN_DIR, "hostapd")
-HOSTAPD_CLI_BINARY = os.path.join(_BIN_DIR, "hostapd_cli")
-HOSTAPD_CONFIG_DIR = "/tmp"
-
-PROFILER_CTRL_INTERFACE = "/run/wlanpi-profiler/hostapd"
-
-DOT11_TYPE_MANAGEMENT = 0
-DOT11_SUBTYPE_BEACON = 0x08
-DOT11_SUBTYPE_PROBE_REQ = 0x04
-DOT11_SUBTYPE_PROBE_RESP = 0x05
-DOT11_SUBTYPE_ASSOC_REQ = 0x00
-DOT11_SUBTYPE_ASSOC_RESP = 0x01
-DOT11_SUBTYPE_REASSOC_REQ = 0x02
-DOT11_SUBTYPE_AUTH_REQ = 0x0B
-
 SSID_PARAMETER_SET_IE_TAG = 0
 POWER_MIN_MAX_IE_TAG = 33
 SUPPORTED_CHANNELS_IE_TAG = 36
@@ -53,64 +23,11 @@ VHT_CAPABILITIES_IE_TAG = 191
 VENDOR_SPECIFIC_IE_TAG = 221
 IE_EXT_TAG = 255
 HE_CAPABILITIES_IE_EXT_TAG = 35
-HE_OPERATION_IE_EXT_TAG = 36
 HE_SPATIAL_REUSE_IE_EXT_TAG = 39
 HE_6_GHZ_BAND_CAP_IE_EXT_TAG = 59
 MLE_EXT_TAG = 107
 EHT_CAPABILITIES_IE_EXT_TAG = 108
-EHT_OPERATION_IE_EXT_TAG = 109
 RSNX_TAG = 244
-
-RSN_AKM_WPA_PSK = 2
-RSN_AKM_FT_PSK = 4
-RSN_AKM_SAE = 8
-RSN_AKM_FT_SAE = 9
-RSN_AKM_SAE_GDH = 24
-RSN_AKM_FT_SAE_GDH = 25
-
-# Note: SAE-GDH (AKM 24/25) requires hostapd master (not in our currently bundled 2.11)
-# Profiler can detect these AKMs but cannot advertise them with current hostapd
-
-SECURITY_MODES = {
-    "wpa2": "WPA-PSK",
-    "ft-wpa2": "WPA-PSK FT-PSK",
-    "wpa3-mixed": "WPA-PSK SAE",
-    "ft-wpa3-mixed": "WPA-PSK FT-PSK SAE FT-SAE",
-}
-
-DEFAULT_SECURITY_MODE = "ft-wpa3-mixed"
-
-CHANNELS = {
-    "2G": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
-    "5G": [
-        36,
-        40,
-        44,
-        48,
-        52,
-        56,
-        60,
-        64,
-        100,
-        104,
-        108,
-        112,
-        116,
-        120,
-        124,
-        128,
-        132,
-        136,
-        140,
-        144,
-        149,
-        153,
-        157,
-        161,
-        165,
-    ],
-    "6G": [5, 21, 37, 53, 69, 85, 101, 117, 133, 149, 165, 181, 197, 213, 229],
-}
 
 _20MHZ_FREQUENCY_CHANNEL_MAP = {
     2412: 1,
@@ -236,29 +153,9 @@ _20MHZ_FREQUENCY_CHANNEL_MAP = {
     7115: 233,
 }
 
-SECURITY_MODE_CONSTRAINTS = {
-    "wpa2": {
-        "ft_supported": False,
-        "wpa3_supported": False,
-        "be_recommended": False,  # Wi-Fi 7 requires WPA3 per spec
-        "description": "WPA2-Personal only (no FT, no WPA3)",
-    },
-    "ft-wpa2": {
-        "ft_supported": True,
-        "wpa3_supported": False,
-        "be_recommended": False,  # Wi-Fi 7 requires WPA3 per spec
-        "description": "WPA2-Personal with Fast Transition",
-    },
-    "wpa3-mixed": {
-        "ft_supported": False,
-        "wpa3_supported": True,
-        "be_recommended": True,
-        "description": "WPA2/WPA3-Personal transition mode (no FT)",
-    },
-    "ft-wpa3-mixed": {
-        "ft_supported": True,
-        "wpa3_supported": True,
-        "be_recommended": True,
-        "description": "WPA2/WPA3-Personal transition mode with Fast Transition (default)",
-    },
-}
+# Wi-Fi Simple Configuration (WPS) vendor element and the attributes that
+# describe the device, per Wi-Fi Simple Configuration Technical Specification.
+WPS_OUI_TYPE = b"\x00\x50\xf2\x04"
+WPS_ATTR_DEVICE_NAME = 0x1011
+WPS_ATTR_MODEL_NAME = 0x1023
+WPS_ATTR_MODEL_NUMBER = 0x1024

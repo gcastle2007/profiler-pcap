@@ -3,8 +3,8 @@ requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "profiler"
-description = "a Wi-Fi client capability analyzer"
+name = "profiler-pcap"
+description = "offline Wi-Fi client capability analyzer for pcap files"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "BSD-3-Clause"
@@ -20,22 +20,14 @@ classifiers = [
     "Topic :: Utilities",
 ]
 
-[project.urls]
-Documentation = "https://docs.wlanpi.com"
-Source = "https://github.com/wlan-pi/profiler"
-
 [project.scripts]
 profiler = "profiler.__main__:main"
-
-[tool.setuptools]
-include-package-data = true
 
 [tool.setuptools.packages.find]
 include = ["profiler*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "profiler.__version__.__version__"}
-# Preserve the pinned dependency set used by the Debian build
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.dynamic.optional-dependencies]
@@ -46,9 +38,7 @@ testing = {file = ["extras.txt"]}
 # ============================================================================
 
 [tool.pytest.ini_options]
-markers = [
-    "ondevice: marks tests as requiring run on hardware (deselect with -m 'not ondevice')",
-]
+testpaths = ["tests"]
 
 # ============================================================================
 # COVERAGE
@@ -83,11 +73,8 @@ select = ["E", "W", "F", "I", "B", "BLE", "C4", "UP", "RUF", "PT", "PGH003", "PG
 ignore = ["E501", "BLE001"]
 
 [tool.ruff.lint.per-file-ignores]
-# Mid-file imports break import cycles in these modules.
-"profiler/helpers.py" = ["E402"]
-"profiler/fakeap.py" = ["E402"]
 # Package __init__ files are re-export shims.
-"profiler/**/__init__.py" = ["F401"]
+"profiler/__init__.py" = ["F401"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["profiler"]

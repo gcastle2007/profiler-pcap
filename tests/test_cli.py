@@ -1,482 +1,240 @@
-from unittest import mock
+"""
+Tests for the command line pcap pipeline and PDF export
+"""
+
+import re
+import struct
+from datetime import datetime
+from pathlib import Path
 
 import pytest
+from scapy.all import rdpcap, wrpcap
+from scapy.layers.dot11 import Dot11, Dot11Beacon, Dot11Elt, Dot11ProbeReq, RadioTap
 
-from profiler import helpers
-from profiler.__version__ import __version__
-from profiler.interface import Interface, InterfaceError
+from profiler import cli, pdf
+from profiler.profiler import ClientProfile, Profiler, wps_model
+
+PCAPS = Path(__file__).parent / "pcaps"
+IPHONE_24 = PCAPS / "Apple_iPhone_SE_2020_PrivateMAC_76-32-e8-9e-27-da_2.4GHz.pcap"
+PIXEL_6 = PCAPS / "wifi7" / "Pixel8_Android16.pcapng"
+PDF_NAME = re.compile(r"^profiler-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.pdf$")
 
 
-@pytest.fixture
-def parser():
-    return helpers.setup_parser()
-
-
-class TestArgParsing:
-    def test_version(self, parser, capsys):
-        with pytest.raises(SystemExit):
-            parser.parse_args(["-V"])
-        out, err = capsys.readouterr()
-        assert out == f"{__version__}\n"
-        assert err == ""
-
-    def test_help(self, parser, capsys):
-        """Test that -h/--help works without crashing"""
-        with pytest.raises(SystemExit):
-            parser.parse_args(["--help"])
-        out, err = capsys.readouterr()
-        assert err == ""
-        assert "usage:" in out
-        assert "wlanpi-profiler" in out or "profiler" in out
-        assert "--security-mode" in out
-        assert "--11be" in out
-        assert "--no11r" not in out
-
-    def test_help_short_flag(self, parser, capsys):
-        """Test that -h works (short form)"""
-        with pytest.raises(SystemExit):
-            parser.parse_args(["-h"])
-        out, err = capsys.readouterr()
-        assert err == ""
-        assert "usage:" in out
-
-    def test_read_pcap_fail(self, parser, capsys):
-        with pytest.raises(SystemExit):
-            parser.parse_args(["--pcap"])
-        _, err = capsys.readouterr()
-        assert "expected one argument" in err
-
-    def test_unknown_args(self, parser, capsys):
-        with pytest.raises(SystemExit):
-            parser.parse_args(["--notrealarg"])
-        err = capsys.readouterr().err
-        assert "error: unrecognized arguments:" in err
-
-    def test_valid_ssid(self, parser, capsys):
-        parser.parse_args(["-s", "WLAN Pi"])
-        err = capsys.readouterr().err
-        assert err == ""
-
-    def test_invalid_ssid(self, parser, capsys):
-        with pytest.raises(SystemExit):
-            parser.parse_args(["-s", "this_is_a_really_long_string_really_too_long!!!"])
-        err = capsys.readouterr().err
-        assert "invalid ssid value" in err
-
-    @pytest.mark.parametrize(
-        "channel,expected",
-        [(["-c", "1"], ""), (["-c", "6"], ""), (["-c", "11"], ""), (["-c", "36"], "")],
+def wps_element(**attributes: bytes) -> Dot11Elt:
+    ids = {"device_name": 0x1011, "model_name": 0x1023, "model_number": 0x1024}
+    body = b"".join(
+        struct.pack(">HH", ids[name], len(value)) + value
+        for name, value in attributes.items()
     )
-    def test_valid_channel(self, channel, expected, parser, capsys):
-        parser.parse_args(channel)
-        _out, err = capsys.readouterr()
-        assert err == expected
+    return Dot11Elt(ID=221, info=b"\x00\x50\xf2\x04" + body)
 
-    def test_invalid_channel(self, parser, capsys):
-        with pytest.raises(SystemExit):
-            parser.parse_args(["-c", "22"])
-        err = capsys.readouterr().err
-        assert "invalid channel value" in err
 
-    def test_invalid_interface(self, parser, capsys):
-        helpers.setup_config(parser.parse_args(["-i", "fakest_interface_ever"]))
-        iface = Interface()
-        iface.name = "fakest_iface_ever"
-        with pytest.raises(InterfaceError):
-            iface.setup()
-
-    @pytest.mark.parametrize(
-        "args,expected",
-        [
-            (["--pcap", "fake_file_does_not_exist.pcap"], ""),
-            (["--noAP"], ""),
-            (["--11r"], ""),
-            (["--no11r"], ""),
-            (["--11ax"], ""),
-            (["--no11ax"], ""),
-            (["--noprep"], ""),
-            (["--files_path", "/fake/path/does/not/exist"], ""),
-            (["--clean"], ""),
-            (["--yes"], ""),
-            (["--oui_update"], ""),
-            (["--hostname_ssid"], ""),
-        ],
+def probe_request(mac: str, *elements: Dot11Elt):
+    frame = (
+        RadioTap()
+        / Dot11(type=0, subtype=4, addr1="ff:ff:ff:ff:ff:ff", addr2=mac)
+        / Dot11ProbeReq()
+        / Dot11Elt(ID=0, info=b"")
     )
-    def test_valid_args(self, args, expected, parser, capsys):
-        parser.parse_args(args)
-        _, err = capsys.readouterr()
-        assert err == expected
-
-    def test_no_interface_prep_new_flag(self, parser):
-        """Test that --no-interface-prep flag works"""
-        args = parser.parse_args(["--no-interface-prep"])
-        assert args.no_interface_prep is True
-
-    def test_no_interface_prep_old_flag(self, parser):
-        """Test that --noprep flag still works (backward compatibility)"""
-        args = parser.parse_args(["--noprep"])
-        assert args.no_interface_prep is True
-
-    def test_no_interface_prep_in_help(self, parser, capsys):
-        """Test that --no-interface-prep shows in help (but not --noprep)"""
-        with pytest.raises(SystemExit):
-            parser.parse_args(["-h"])
-        out, _ = capsys.readouterr()
-        assert "--no-interface-prep" in out
-
-    def test_list_interfaces_new_flag(self, parser):
-        args = parser.parse_args(["--list-interfaces"])
-        assert args.list_interfaces is True
-
-    def test_list_interfaces_old_flag(self, parser):
-        """--list_interfaces still works (backward compatibility)"""
-        args = parser.parse_args(["--list_interfaces"])
-        assert args.list_interfaces is True
+    for element in elements:
+        frame = frame / element
+    return frame
 
 
-class TestRootGate:
-    """Read-only utility modes must not require root."""
-
-    @staticmethod
-    def _run(monkeypatch, argv):
-        import logging
-
-        from profiler import manager
-
-        monkeypatch.setattr(manager, "are_we_root", lambda: False)
-        monkeypatch.setattr(
-            manager.helpers,
-            "check_required_tools",
-            lambda *a, **k: (_ for _ in ()).throw(SystemExit("after-gate")),
-        )
-        args = helpers.setup_parser().parse_args(argv)
-        with pytest.raises(SystemExit) as exc:
-            manager._start_impl(args, logging.getLogger("test"))
-        return exc.value.code
-
-    def test_list_interfaces_does_not_need_root(self, monkeypatch):
-        assert self._run(monkeypatch, ["--list-interfaces"]) == "after-gate"
-
-    def test_live_mode_needs_root(self, monkeypatch):
-        assert self._run(monkeypatch, []) == 126
-
-    def test_list_interfaces_wins_over_mutating_utility_flags(self, monkeypatch):
-        """--list-interfaces must not let --oui_update/--clean run unprivileged."""
-        import logging
-
-        from profiler import manager
-
-        monkeypatch.setattr(manager, "are_we_root", lambda: False)
-        monkeypatch.setattr(
-            manager.helpers, "check_required_tools", lambda *a, **k: None
-        )
-        monkeypatch.setattr(
-            manager.helpers, "update_manuf2", lambda: pytest.fail("oui update ran")
-        )
-        monkeypatch.setattr(
-            manager.helpers, "setup_config", lambda a: pytest.fail("config loaded")
-        )
-        monkeypatch.setattr(
-            getattr(manager, "__IFACE"), "print_interface_information", lambda: None
-        )
-        args = helpers.setup_parser().parse_args(["--list-interfaces", "--oui_update"])
-        with pytest.raises(SystemExit) as exc:
-            manager._start_impl(args, logging.getLogger("test"))
-        assert exc.value.code == 0
-
-
-class TestReadOnlyMode:
-    """--pcap / --list-interfaces own no session: never write status files."""
-
-    @staticmethod
-    def _start(monkeypatch, argv, raise_):
-        from profiler import manager, status
-
-        written = []
-        monkeypatch.setattr(status, "write_last_session", lambda **k: written.append(k))
-        monkeypatch.setattr(status, "get_status", lambda: None)
-
-        def boom(args, log):
-            raise raise_
-
-        monkeypatch.setattr(manager, "_start_impl", boom)
-        args = helpers.setup_parser().parse_args(argv)
-        with pytest.raises(type(raise_)):
-            manager.start(args)
-        return written
-
-    def test_list_interfaces_exit_writes_no_last_session(self, monkeypatch):
-        assert self._start(monkeypatch, ["--list-interfaces"], SystemExit(-1)) == []
-
-    def test_list_interfaces_exception_writes_no_last_session(self, monkeypatch):
-        assert self._start(monkeypatch, ["--list-interfaces"], RuntimeError("x")) == []
-
-    def test_live_mode_exit_writes_last_session(self, monkeypatch):
-        assert len(self._start(monkeypatch, [], SystemExit(-1))) == 1
-
-    def test_shutdown_in_read_only_mode_touches_nothing(self, monkeypatch):
-        from profiler import manager, status
-
-        touched = []
-        for name in ("write_last_session", "delete_status", "delete_info"):
-            monkeypatch.setattr(
-                status, name, lambda *a, _n=name, **k: touched.append(_n)
-            )
-        monkeypatch.setattr(
-            manager.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code))
-        )
-        monkeypatch.setattr(manager, "_read_only_mode", True)
-        child = mock.Mock(name="profiler", pid=1)
-        child.is_alive.return_value = False
-        monkeypatch.setattr(manager, "__RUNNING_PROCESSES", [child])
-        with pytest.raises(SystemExit) as exc:
-            manager._shutdown(3, "interrupted")
-        assert exc.value.code == 3
-        assert touched == []
-        child.terminate.assert_called_once()
-
-
-def test_check_required_tools_record_status_false_skips_write_status(monkeypatch):
-    import signal
-
-    from profiler import status
-
-    monkeypatch.setattr(helpers.shutil, "which", lambda tool, **k: None)
-    monkeypatch.setattr(
-        status, "write_status", lambda **k: pytest.fail("write_status called")
-    )
-    with pytest.raises(SystemExit) as exc:
-        helpers.check_required_tools(required=["iw"], optional=[], record_status=False)
-    assert exc.value.code == signal.SIGABRT
-
-
-class TestApCapabilityGate:
-    @staticmethod
-    def _gate(caps, he_disabled=False, be_disabled=False):
-        import logging
-        from types import SimpleNamespace
-
-        from profiler.manager import apply_ap_capability_gate
-
-        general = {"he_disabled": he_disabled, "be_disabled": be_disabled}
-        iface = SimpleNamespace(name="wlan0", driver="x")
-        apply_ap_capability_gate(general, caps, iface, logging.getLogger("t"))
-        return general["he_disabled"], general["be_disabled"]
-
-    def test_wifi5_phy_disables_both(self):
-        assert self._gate({"he": False, "eht": False}) == (True, True)
-
-    def test_wifi6_phy_disables_be_only(self):
-        assert self._gate({"he": True, "eht": False}) == (False, True)
-
-    def test_wifi7_phy_leaves_both(self):
-        assert self._gate({"he": True, "eht": True}) == (False, False)
-
-    def test_user_disabled_he_is_kept(self):
-        assert self._gate({"he": True, "eht": True}, he_disabled=True) == (True, False)
-
-
-def test_country_code_detected_for_selected_phy():
-    """manager must pass the staged phy, not read the first country in the output."""
-    import inspect
-
-    from profiler import manager
-
-    src = inspect.getsource(manager._start_impl)
-    assert "detect_country_code(__IFACE.phy)" in src
-    assert "detect_country_code()" not in src
-
-
-def _start_until_refused(monkeypatch, tmp_path, argv, fakeap):
-    import logging
-
-    from profiler import manager, status
-
-    statuses = []
-    monkeypatch.setattr(manager, "are_we_root", lambda: True)
-    monkeypatch.setattr(status, "write_status", lambda **k: statuses.append(k))
-    monkeypatch.setattr(manager.helpers, "check_required_tools", lambda *a, **k: None)
-    monkeypatch.setattr(manager.helpers, "setup_logger", lambda *a, **k: None)
-    monkeypatch.setattr(
-        manager.helpers, "get_app_data_paths", lambda *a, **k: [str(tmp_path)]
-    )
-    monkeypatch.setattr(manager.helpers, "validate", lambda c: (True, None))
-    config = {
-        "GENERAL": {
-            "interface": "wlan0",
-            "channel": 36,
-            "files_path": [str(tmp_path)],
-            "ap_mode": not fakeap and "--listen-only" not in argv,
-            "fakeap": fakeap,
-            "listen_only": "--listen-only" in argv,
-        }
-    }
-    monkeypatch.setattr(manager.helpers, "setup_config", lambda a: (config, None))
-    for touch in (
-        "setup",
-        "stage_interface_fakeap",
-        "stage_interface_hostapd",
-        "stage_interface_listen_only",
-        "reset_interface",
-    ):
-        monkeypatch.setattr(
-            Interface, touch, lambda *a, _t=touch, **k: pytest.fail(f"{_t} ran")
-        )
-    monkeypatch.setattr(manager, "removeVif", lambda: pytest.fail("removeVif ran"))
-
-    args = helpers.setup_parser().parse_args(["-i", "wlan0", *argv])
-    with pytest.raises(SystemExit) as exc:
-        manager._start_impl(args, logging.getLogger("test"))
-    assert exc.value.code == -1
-    assert statuses[-1]["state"] == status.ProfilerState.FAILED
-    assert statuses[-1]["reason"] == status.StatusReason.INTERFACE_VALIDATION
-    return statuses[-1]["error"]
-
-
-@pytest.mark.parametrize("argv", [["--fakeap"], ["--fakeap", "--noprep"]])
-def test_fakeap_on_ath12k_refused_before_staging(monkeypatch, tmp_path, argv):
-    """#311"""
-    monkeypatch.setattr(Interface, "monitor_unsupported", lambda self: "")
-    monkeypatch.setattr(Interface, "get_driver", lambda self, name: "ath12k_wifi7_pci")
-    error = _start_until_refused(monkeypatch, tmp_path, argv, fakeap=True)
-    assert "hostapd mode" in error
-
-
-@pytest.mark.parametrize("argv", [[], ["--listen-only"], ["--fakeap"], ["--noprep"]])
-def test_interface_without_monitor_refused_before_staging(monkeypatch, tmp_path, argv):
-    reason = "wlan0 (brcmfmac) does not support monitor mode"
-    monkeypatch.setattr(Interface, "monitor_unsupported", lambda self: reason)
-    monkeypatch.setattr(
-        Interface, "fakeap_unsupported", lambda self: pytest.fail("fakeap check ran")
-    )
-    error = _start_until_refused(monkeypatch, tmp_path, argv, fakeap="--fakeap" in argv)
-    assert error == reason
-
-
-def _start_until_channel_check(monkeypatch, tmp_path, argv, validate, expect):
-    import logging
-
-    from profiler import manager, status
-
-    statuses = []
-    monkeypatch.setattr(manager, "are_we_root", lambda: True)
-    monkeypatch.setattr(status, "write_status", lambda **k: statuses.append(k))
-    monkeypatch.setattr(status, "detect_country_code", lambda phy: "GB")
-    monkeypatch.setattr(manager.helpers, "check_required_tools", lambda *a, **k: None)
-    monkeypatch.setattr(manager.helpers, "setup_logger", lambda *a, **k: None)
-    monkeypatch.setattr(
-        manager.helpers, "get_app_data_paths", lambda *a, **k: [str(tmp_path)]
-    )
-    monkeypatch.setattr(manager.helpers, "validate", lambda c: (True, None))
-    fakeap = "--fakeap" in argv
-    general = {
-        "interface": "wlan0",
+def make_client(index: int, **overrides) -> ClientProfile:
+    fields = {
+        "mac": f"02:00:00:00:00:{index:02x}",
+        "manuf_label": "Apple",
+        "chipset": "",
+        "band": "5GHz",
         "channel": 36,
-        "files_path": [str(tmp_path)],
-        "ap_mode": not fakeap,
-        "fakeap": fakeap,
-        "listen_only": False,
+        "ssid": "lab",
     }
-    monkeypatch.setattr(
-        manager.helpers, "setup_config", lambda a: ({"GENERAL": general}, None)
-    )
-    monkeypatch.setattr(Interface, "mac", "02:00:00:00:00:01", raising=False)
-    monkeypatch.setattr(Interface, "phy", "phy0", raising=False)
-    for touch in ("setup", "stage_interface_fakeap", "stage_interface_hostapd"):
-        monkeypatch.setattr(Interface, touch, lambda *a, **k: None)
-    for unsupported in ("monitor_unsupported", "fakeap_unsupported"):
-        monkeypatch.setattr(Interface, unsupported, lambda self: "")
-    monkeypatch.setattr(Interface, "validate_channel_for_ap", validate)
-    monkeypatch.setattr(manager, "removeVif", lambda: None)
-
-    args = helpers.setup_parser().parse_args(["-i", "wlan0", *argv])
-    with pytest.raises(expect):
-        manager._start_impl(args, logging.getLogger("test"))
-    return statuses, general
+    return ClientProfile(**{**fields, **overrides})
 
 
-@pytest.mark.parametrize(
-    "argv,fallback",
-    [([], True), (["-c", "36"], False), (["-f", "5180"], False), (["--noprep"], False)],
-)
-def test_channel_fallback_only_without_an_explicit_channel(
-    monkeypatch, tmp_path, argv, fallback
-):
-    from profiler.interface import NoUsableChannelError
-    from profiler.status import StatusReason
-
-    def refuse(self, country_code="", fallback=False):
-        raise (NoUsableChannelError if fallback else InterfaceError)("refused")
-
-    statuses, _ = _start_until_channel_check(
-        monkeypatch, tmp_path, argv, refuse, SystemExit
-    )
-    assert statuses[-1]["reason"] == (
-        StatusReason.NO_USABLE_CHANNEL
-        if fallback
-        else StatusReason.INTERFACE_VALIDATION
-    )
+def run(tmp_path, *argv):
+    return cli.run([*argv, "--files_path", str(tmp_path)])
 
 
-def _fall_back_to_149(self, country_code="", fallback=False):
-    self.channel, self.frequency = 149, 5745
+class TestParser:
+    def test_pcap_is_required(self, capsys):
+        with pytest.raises(SystemExit):
+            cli.setup_parser().parse_args([])
+        assert "--pcap" in capsys.readouterr().err
+
+    def test_live_capture_options_are_gone(self):
+        with pytest.raises(SystemExit):
+            cli.setup_parser().parse_args(["--pcap", "x.pcap", "-i", "wlan0"])
+
+    def test_pdf_defaults_off(self):
+        args = cli.setup_parser().parse_args(["--pcap", "x.pcap"])
+        assert args.pdf is False
 
 
-def _keep_channel(self, country_code="", fallback=False):
-    pass
+class TestRun:
+    def test_missing_file_fails(self, tmp_path):
+        assert run(tmp_path, "--pcap", str(tmp_path / "nope.pcap")) == 1
+
+    def test_wrong_extension_fails(self, tmp_path):
+        bogus = tmp_path / "capture.txt"
+        bogus.write_text("not a capture")
+        assert run(tmp_path, "--pcap", str(bogus)) == 1
+
+    def test_unreadable_capture_fails(self, tmp_path):
+        bogus = tmp_path / "capture.pcap"
+        bogus.write_bytes(b"definitely not a pcap header")
+        assert run(tmp_path, "--pcap", str(bogus)) == 1
+
+    def test_writes_client_reports_and_csv_without_pdf(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        assert run(tmp_path, "--pcap", str(IPHONE_24)) == 0
+
+        client_dir = tmp_path / "clients" / "76-32-e8-9e-27-da"
+        for suffix in ("txt", "json", "pcap"):
+            assert (client_dir / f"76-32-e8-9e-27-da_2.4GHz.{suffix}").is_file()
+        assert list((tmp_path / "reports").glob("profiler-*.csv"))
+        assert not list(tmp_path.rglob("*.pdf"))
+
+        text = (client_dir / "76-32-e8-9e-27-da_2.4GHz.txt").read_text(encoding="utf-8")
+        assert " - Client MAC: 76:32:e8:9e:27:da" in text
+        assert " - Frequency band: 2.4 GHz" in text
+
+    def test_pdf_written_to_working_directory(self, tmp_path, monkeypatch):
+        workdir = tmp_path / "launched_from"
+        workdir.mkdir()
+        monkeypatch.chdir(workdir)
+        assert run(tmp_path / "out", "--pcap", str(PIXEL_6), "--pdf") == 0
+
+        pdfs = list(tmp_path.rglob("*.pdf"))
+        assert [p.parent for p in pdfs] == [workdir]
+        assert PDF_NAME.match(pdfs[0].name)
+        assert pdfs[0].read_bytes().startswith(b"%PDF-")
+
+    def test_duplicate_frames_profile_once(self, tmp_path):
+        frame = rdpcap(str(IPHONE_24))[0]
+        twice = tmp_path / "twice.pcap"
+        wrpcap(str(twice), [frame, frame])
+
+        requests, _ = cli.read_capture(twice)
+        profiler = Profiler(tmp_path)
+        for parsed in requests:
+            profiler.profile(parsed)
+        assert len(profiler.profiles) == 1
+
+    def test_model_from_probe_request_reaches_the_report(self, tmp_path):
+        assoc = rdpcap(str(IPHONE_24))[0]
+        probe = probe_request(
+            assoc.addr2, wps_element(model_name=b"iPhone", model_number=b"A2275")
+        )
+        capture = tmp_path / "with_probe.pcap"
+        wrpcap(str(capture), [assoc, probe])
+
+        assert run(tmp_path, "--pcap", str(capture)) == 0
+
+        text = next((tmp_path / "clients").rglob("*.txt")).read_text(encoding="utf-8")
+        assert " - Model (WPS): iPhone A2275" in text
+
+    def test_same_client_on_two_bands_profiles_both(self, tmp_path):
+        """Back-to-back requests from one MAC on 2.4 and 5 GHz are both kept"""
+        on_24 = rdpcap(str(IPHONE_24))[0]
+        on_5 = on_24.copy()
+        on_5[RadioTap].ChannelFrequency = 5180
+        capture = tmp_path / "two_bands.pcap"
+        wrpcap(str(capture), [on_24, on_5])
+
+        assert run(tmp_path, "--pcap", str(capture)) == 0
+
+        client_dir = tmp_path / "clients" / "76-32-e8-9e-27-da"
+        assert (client_dir / "76-32-e8-9e-27-da_2.4GHz.txt").is_file()
+        assert (client_dir / "76-32-e8-9e-27-da_5GHz.txt").is_file()
+
+    def test_capture_without_association_requests(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        beacons = tmp_path / "beacons.pcap"
+        wrpcap(
+            str(beacons),
+            [RadioTap() / Dot11(addr2="02:11:22:33:44:55") / Dot11Beacon()],
+        )
+        assert run(tmp_path, "--pcap", str(beacons), "--pdf") == 0
+        assert not (tmp_path / "clients").exists()
+        assert len(list(tmp_path.glob("*.pdf"))) == 1
 
 
-@pytest.mark.parametrize(
-    "validate,channel,frequency",
-    [(_keep_channel, 36, 5180), (_fall_back_to_149, 149, 5745)],
-)
-def test_fakeap_tunes_the_monitor_after_the_channel_check(
-    monkeypatch, tmp_path, validate, channel, frequency
-):
-    tuned = []
+class TestWpsModel:
+    def test_model_name_and_number(self):
+        frame = probe_request(
+            "02:11:22:33:44:55",
+            wps_element(model_name=b"RT40S", model_number=b"RT40S-01"),
+        )
+        assert wps_model(frame) == "RT40S RT40S-01"
 
-    def tune(self):
-        tuned.append(self.frequency)
-        raise InterfaceError("stop after the tune")
+    def test_number_already_in_name_is_not_repeated(self):
+        frame = probe_request(
+            "02:11:22:33:44:55",
+            wps_element(model_name=b"Galaxy SM-G998U", model_number=b"SM-G998U"),
+        )
+        assert wps_model(frame) == "Galaxy SM-G998U"
 
-    monkeypatch.setattr(Interface, "tune_monitor", tune)
-    _, general = _start_until_channel_check(
-        monkeypatch, tmp_path, ["--fakeap"], validate, SystemExit
-    )
-    assert tuned == [frequency]
-    assert (general["channel"], general["frequency"]) == (channel, frequency)
+    def test_device_name_when_no_model(self):
+        frame = probe_request("02:11:22:33:44:55", wps_element(device_name=b"Laptop"))
+        assert wps_model(frame) == "Laptop"
 
+    def test_no_wps_element(self):
+        assert wps_model(rdpcap(str(IPHONE_24))[0]) == ""
 
-class _Reached(Exception):
-    pass
-
-
-def _stop(*args):
-    raise _Reached
+    def test_truncated_wps_element_does_not_raise(self):
+        element = Dot11Elt(ID=221, info=b"\x00\x50\xf2\x04\x10\x23\x00\x20ab")
+        assert wps_model(probe_request("02:11:22:33:44:55", element)) == "ab"
 
 
-def test_fakeap_with_noprep_leaves_the_tune_to_the_user(monkeypatch, tmp_path):
-    from profiler import manager
+class TestPdf:
+    def test_filename_starts_with_profiler_and_ends_with_datetime(self):
+        when = datetime(2026, 12, 11, 9, 5, 7)
+        assert pdf.pdf_filename(when) == "profiler-2026-12-11_09-05-07.pdf"
 
-    monkeypatch.setattr(
-        Interface, "tune_monitor", lambda self: pytest.fail("tune_monitor ran")
-    )
-    monkeypatch.setattr(manager.helpers, "generate_run_message", _stop)
-    _start_until_channel_check(
-        monkeypatch, tmp_path, ["--fakeap", "--noprep"], _keep_channel, _Reached
-    )
+    def test_latin1_fallback_without_system_font(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pdf, "_FONT_CANDIDATES", ())
+        client = ClientProfile(
+            mac="02:11:22:33:44:55",
+            manuf_label="Randomized MAC",
+            chipset="",
+            band="5GHz",
+            channel=36,
+            ssid="Офис 5G",
+        )
+        out = pdf.write_pdf(
+            [client], tmp_path / "out.pdf", Path("x.pcap"), datetime.now()
+        )
+        assert out.read_bytes().startswith(b"%PDF-")
 
+    def test_toc_entry_is_mac_device_band(self):
+        client = make_client(
+            1, manuf_label="UrovoTechnol", model="RT40S", band="2.4GHz"
+        )
+        assert (
+            pdf.toc_entry(client) == "02:00:00:00:00:01 - UrovoTechnol RT40S - 2.4 GHz"
+        )
 
-def test_hostapd_mode_starts_on_the_fallback_channel_without_a_tune(
-    monkeypatch, tmp_path
-):
-    from profiler import manager
+    def test_toc_entry_without_model_or_manufacturer(self):
+        assert pdf.toc_entry(make_client(1, manuf_label="")) == (
+            "02:00:00:00:00:01 - Unknown - 5 GHz"
+        )
 
-    monkeypatch.setattr(
-        Interface, "tune_monitor", lambda self: pytest.fail("tune_monitor ran")
-    )
-    monkeypatch.setattr(manager.helpers, "update_ssid_record", _stop)
-    _, general = _start_until_channel_check(
-        monkeypatch, tmp_path, [], _fall_back_to_149, _Reached
-    )
-    assert (general["channel"], general["frequency"]) == (149, 5745)
+    def test_toc_title_names_file_date_and_time(self):
+        when = datetime(2026, 12, 11, 9, 5, 7)
+        assert pdf.toc_title(Path("C:/temp/Urovo_rt40s.pcap"), when) == (
+            "Анализ PCAP файла Urovo_rt40s.pcap, 11.12.2026 09:05:07"
+        )
+
+    @pytest.mark.parametrize("count", [0, 1, 28, 29, 95])
+    def test_toc_reserves_enough_pages(self, tmp_path, count):
+        clients = [
+            make_client(i, manuf_label="Vendor " + "x" * 80) for i in range(count)
+        ]
+        out = pdf.write_pdf(
+            clients, tmp_path / "toc.pdf", Path("x.pcap"), datetime.now()
+        )
+        data = out.read_bytes()
+        assert data.startswith(b"%PDF-")
+        assert data.count(b"/Subtype /Link") == 2 * count

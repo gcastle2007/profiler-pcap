@@ -322,21 +322,10 @@ The following logic operates on an 802.11 association request frame, looking at 
 
 ### capture_source field
 
-Indicates the origin of the capability analysis:
-
-**"profiler_ap"** (live capture mode)
-
-- Capture was performed using profiler's own AP (hostapd or FakeAP mode)
-- AP settings are controlled: channel, SSID, beacon content, IE configuration
-- Represents a controlled test environment with known variables
-- Client capabilities reflect responses to profiler's specific AP configuration
-
-**"external"** (pcap analysis mode)
-
-- Capture was imported from an external pcap file
-- AP settings are unknown: channel, SSID, beacon content, IE configuration not controlled by profiler
-- Represents real-world or uncontrolled capture environment
-- Client capabilities may be influenced by unknown AP advertisement
+profiler-pcap always writes `"external"`: the capture came from a pcap file,
+so the AP's channel, SSID, beacon content and IE configuration were not
+controlled by the profiler. (Upstream wlanpi-profiler also writes
+`"profiler_ap"` for captures against its own AP.)
 
 ### Why the capture source matters
 
@@ -363,24 +352,10 @@ Client capability advertisement can vary based on AP context:
    - Some clients hide advanced features when connecting to legacy APs
    - Spatial stream count may be limited based on AP capabilities
 
-### Usage recommendations
-
-**For controlled testing:**
-
-- Use `capture_source: "profiler_ap"` results
-- A more consistent AP configuration across all tests
-- Reliable baseline for comparing client capabilities
-
-**For real-world analysis:**
-
-- Accept `capture_source: "external"` results
-- Understand and accept that capabilities are context-dependent
-- Consider AP configuration when interpreting results
-
 ### Related schema fields
 
-- `capture_ssid` - SSID of the AP (may be profiler's SSID or external)
-- `capture_channel` - Channel of capture (controlled or from pcap)
+- `capture_ssid` - SSID the client associated to
+- `capture_channel` - Channel from the frame's radiotap header (0 if unknown)
 - `capture_bssid` - AP MAC address
 - `capture_manuf` - AP manufacturer (OUI lookup)
 - `capture_band` - Frequency band (2.4, 5, 6 GHz)

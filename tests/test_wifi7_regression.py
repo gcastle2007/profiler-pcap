@@ -164,9 +164,6 @@ class TestWiFi7DeviceRegression:
         expected = WIFI7_DEVICE_EXPECTED_CAPS[device_name]
 
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(str(pcap_path))
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], expected["is_6ghz"])
@@ -242,9 +239,6 @@ class TestWiFi7DeviceRegression:
             pytest.skip("Netgear A9000 pcap not found")
 
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(str(pcap_path))
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], False)
@@ -279,9 +273,6 @@ class TestWiFi7DeviceRegression:
             pytest.skip("OnePlus 11 pcap not found")
 
         p = profiler.Profiler()
-        p.ft_disabled = False
-        p.he_disabled = False
-        p.be_disabled = False
 
         cap = rdpcap(str(pcap_path))
         _, _, _, capabilities = p.analyze_assoc_req(cap[0], False)
@@ -340,9 +331,6 @@ class TestWiFi7DeviceRegression:
                 continue
 
             p = profiler.Profiler()
-            p.ft_disabled = False
-            p.he_disabled = False
-            p.be_disabled = False
 
             cap = rdpcap(str(pcap_path))
             _, _, _, capabilities = p.analyze_assoc_req(cap[0], False)

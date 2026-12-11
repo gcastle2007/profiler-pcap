@@ -7,7 +7,7 @@
 profiler.profiler
 ~~~~~~~~~~~~~~~~~
 
-profiler code goes here, separate from fake ap code.
+analysis of client capabilities from association request frames.
 """
 
 import csv
@@ -15,12 +15,11 @@ import inspect
 import json
 import logging
 import os
-import signal
-import sys
+import struct
 import time
-import traceback
 import warnings
-from queue import Empty
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 # Suppress cryptography deprecation warnings before importing scapy
@@ -41,7 +40,7 @@ try:
 except ModuleNotFoundError:
     manuf = None
 
-from scapy.all import Dot11, Dot11FCS, RadioTap, wrpcap
+from scapy.all import Dot11Elt, Dot11FCS, wrpcap
 
 from .__version__ import __version__
 from .constants import (
@@ -64,6 +63,10 @@ from .constants import (
     SUPPORTED_OPERATING_CLASSES_IE_TAG,
     VENDOR_SPECIFIC_IE_TAG,
     VHT_CAPABILITIES_IE_TAG,
+    WPS_ATTR_DEVICE_NAME,
+    WPS_ATTR_MODEL_NAME,
+    WPS_ATTR_MODEL_NUMBER,
+    WPS_OUI_TYPE,
 )
 from .helpers import (
     Base64Encoder,
@@ -73,205 +76,116 @@ from .helpers import (
     is_randomized,
     is_valid_mac,
     is_valid_ssid,
-    set_directory_permissions,
-    set_file_permissions,
-    update_last_profile_record,
+)
+
+REPORT_FOOTNOTES = (
+    "* Reported client capabilities are dependent on available features at the time of client association.",
+    "** Reported channels do not factor local regulatory domain. Detected channel sets are assumed contiguous.",
 )
 
 
-class Profiler:
-    """Code handling analysis of client capablities"""
+@dataclass
+class ClientProfile:
+    """Result of analyzing one client's association request"""
 
-    def _setup_subprocess_logging(self, config: dict[str, Any] | None) -> None:
-        """Configure logging for profiler subprocess.
+    mac: str
+    manuf_label: str
+    chipset: str
+    band: str
+    channel: int
+    ssid: str
+    capabilities: list[Capability] = field(default_factory=list)
+    model: str = ""
 
-        When running as a multiprocessing.Process, the logging configuration from
-        the parent process is not inherited. This method sets up logging so that
-        INFO and above messages are printed to stdout.
-        """
-        debug = False
-        if config:
-            debug = config.get("GENERAL", {}).get("debug", False)
+    @property
+    def band_label(self) -> str:
+        """Human readable frequency band"""
+        return {"2": "2.4 GHz", "5": "5 GHz", "6": "6 GHz"}.get(self.band[0], "Unknown")
 
-        logging_level = logging.DEBUG if debug else logging.INFO
-
-        logging.basicConfig(
-            level=logging_level,
-            format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-            stream=sys.stdout,
-            force=True,
+    @property
+    def device(self) -> str:
+        """Manufacturer and, when the client reported one, model"""
+        return " ".join(
+            part for part in (self.manuf_label or "Unknown", self.model) if part
         )
 
-    def __init__(
-        self, config: dict[str, Any] | None = None, queue: Any | None = None
-    ) -> None:
-        try:
-            self._setup_subprocess_logging(config)
+    @property
+    def reported_capabilities(self) -> list[Capability]:
+        """Capabilities that carry a name and a value for reports"""
+        return [c for c in self.capabilities if c.name and c.value]
 
-            self.log = logging.getLogger(inspect.stack()[0][1].split("/")[-1])
-            self.parent_pid = os.getppid()
-            self.log.debug(
-                "profiler pid: %s; parent pid: %s", os.getpid(), self.parent_pid
+
+def wps_model(frame: Any) -> str:
+    """Model a client names in a WPS element of the frame, or "" if none"""
+    attributes: dict[int, str] = {}
+    element = frame.getlayer(Dot11Elt)
+    while element is not None:
+        raw = bytes(element)
+        data = raw[2 : 2 + raw[1]] if len(raw) > 1 else b""
+        if element.ID == VENDOR_SPECIFIC_IE_TAG and data.startswith(WPS_OUI_TYPE):
+            offset = len(WPS_OUI_TYPE)
+            while offset + 4 <= len(data):
+                attr, length = struct.unpack_from(">HH", data, offset)
+                value = data[offset + 4 : offset + 4 + length]
+                attributes[attr] = value.decode("utf-8", "replace").strip("\x00 ")
+                offset += 4 + length
+        element = element.payload.getlayer(Dot11Elt)
+
+    name = attributes.get(WPS_ATTR_MODEL_NAME, "")
+    number = attributes.get(WPS_ATTR_MODEL_NUMBER, "")
+    model = name if not number or number in name else f"{name} {number}".strip()
+    return model or attributes.get(WPS_ATTR_DEVICE_NAME, "")
+
+
+def frame_band(freq: int | None) -> str:
+    """Map a radiotap channel frequency to the band used in file names"""
+    if freq:
+        if 2411 < freq < 2485:
+            return "2.4GHz"
+        if 5100 < freq < 5900:
+            return "5GHz"
+        if 5900 < freq < 7120:
+            return "6GHz"
+    return "unknown"
+
+
+class Profiler:
+    """Analyze association requests and write per-client reports"""
+
+    def __init__(self, files_path: Path | None = None) -> None:
+        self.log = logging.getLogger(__name__)
+        self.files_path = files_path
+        self.analyzed_hash: set[int] = set()
+        self.profiles: list[ClientProfile] = []
+        try:
+            self.lookup = manuf.MacParser(update=False) if manuf else None
+        except Exception as manuf_error:
+            self.log.warning(
+                "Failed to initialize manuf.MacParser: %s. OUI lookups will be disabled.",
+                manuf_error,
             )
-            self.analyzed_hash: dict[int, Any] = {}
-            self.config = config
-            if config:
-                self.log.debug("profiler __init__: processing config")
-                channel = (config.get("GENERAL") or {}).get("channel")
-                if channel:
-                    self.channel = int(channel)
-                else:
-                    self.log.warning("profiler cannot determine channel from config")
-                self.listen_only: bool = bool(
-                    (config.get("GENERAL") or {}).get("listen_only")
-                )
-                _files_path = (config.get("GENERAL") or {}).get("files_path")
-                self.files_path: list[Any] = (
-                    _files_path if isinstance(_files_path, list) else [_files_path]
-                )
-                self.pcap_analysis = (config.get("GENERAL") or {}).get("pcap_analysis")
-                self.ft_disabled: bool = bool(
-                    (config.get("GENERAL") or {}).get("ft_disabled")
-                )
-                self.he_disabled: bool = bool(
-                    (config.get("GENERAL") or {}).get("he_disabled")
-                )
-                self.be_disabled: bool = bool(
-                    (config.get("GENERAL") or {}).get("be_disabled")
-                )
-                self.log.debug(
-                    "profiler __init__: ft_disabled=%s, he_disabled=%s, be_disabled=%s",
-                    self.ft_disabled,
-                    self.he_disabled,
-                    self.be_disabled,
-                )
-                self.reports_dir = os.path.join(str(self.files_path[0]), "reports")
-                self.clients_dir = os.path.join(str(self.files_path[0]), "clients")
-                self.csv_file = os.path.join(
-                    self.reports_dir, f"profiler-{time.strftime('%Y-%m-%d')}.csv"
-                )
-            self.client_profiled_count = 0
-            try:
-                self.lookup = manuf.MacParser(update=False) if manuf else None
-            except Exception as manuf_error:
-                self.log.warning(
-                    "Failed to initialize manuf.MacParser: %s. OUI lookups will be disabled.",
-                    manuf_error,
-                )
-                self.lookup = None
-            self.last_manuf = "N/A"
-            self.running = True
-            self.run(queue)
-        except Exception as e:
-            error_msg = f"FATAL ERROR in profiler __init__: {type(e).__name__}: {e}"
-            self.log.error(error_msg, exc_info=True)
+            self.lookup = None
 
-            sys.stderr.write(f"\n{error_msg}\n")
-            traceback.print_exc(file=sys.stderr)
-            sys.stderr.flush()
-            raise
+    def profile(self, frame: Any, model: str = "") -> ClientProfile | None:
+        """Analyze one association request; return None when it is skipped
 
-    def run(self, queue: Any) -> None:
-        """Runner which performs checks prior to profiling an association request"""
+        model is what the client reported over WPS anywhere in the capture.
+        """
+        if not is_valid_mac(frame.addr2):
+            return None
 
-        try:
-            self.log.debug("profiler run(): starting")
-
-            def shutdown_handler(signum: int, _frame: Any) -> None:
-                self.log.info(f"Received signal {signum}, shutting down gracefully")
-                self.running = False
-
-            signal.signal(signal.SIGTERM, shutdown_handler)
-            signal.signal(signal.SIGINT, shutdown_handler)
-
-            self.log.debug("profiler run(): signal handlers registered")
-
-            if queue:
-                buffer: dict[Any, Any] = {}
-                buffer_squelch = 3
-
-                while self.running:
-                    try:
-                        frame = queue.get(timeout=1)
-                    except Empty:
-                        if self.pcap_analysis:
-                            self.log.info(
-                                "finished analyzing %s",
-                                self.pcap_analysis,
-                            )
-                            sys.exit(0)
-                        continue
-
-                    if frame and isinstance(frame, (RadioTap, Dot11)):
-                        if not is_valid_mac(frame.addr2):
-                            continue
-
-                        if frame.addr2 in buffer:
-                            toc = time.time() - buffer[frame.addr2]
-                            if toc < buffer_squelch:
-                                self.log.debug(
-                                    "already seen %s %s seconds ago; not sending to profiler process",
-                                    frame.addr2,
-                                    f"{toc:.2f}",
-                                )
-                                continue
-                            else:
-                                buffer[frame.addr2] = time.time()
-                        else:
-                            buffer[frame.addr2] = time.time()
-
-                        self.profile(frame)
-
-            self.log.info("Profiler subprocess shutting down cleanly")
-        except Exception as error:
-            msg = f"FATAL ERROR in profiler run(): {type(error).__name__}: {error}"
-            self.log.error(msg, exc_info=True)
-
-            sys.stderr.write(f"\n{msg}\n")
-            traceback.print_exc(file=sys.stderr)
-            sys.stderr.flush()
-            raise
-
-    def profile(self, frame: Any) -> None:
-        """Handle profiling clients as they come into the queue"""
-        freq = frame.ChannelFrequency
+        freq: int | None = getattr(frame, "ChannelFrequency", None)
         self.log.debug("detected freq from assoc is %s", freq)
 
-        update_last_profile_record(frame.addr2.replace(":", ""))
-
-        channel = _20MHZ_FREQUENCY_CHANNEL_MAP.get(freq, 0)
-        """
-        All radio tap headers are malformed from some adapters on certain kernels.
-        This has been observed in 5.15rc2 up to 5.15.1 with MediaTek adapters for example.
-        If that is the case, we are unable to detect the frequency/channel from the association.
-        ---------------------------------------------
-        - Client MAC: 6e:1d:8a:28:32:51
-        - OUI manufacturer lookup: Apple (Randomized MAC)
-        - Chipset lookup: Broadcom
-        - Frequency band: Unknown
-        - Capture channel: 0
-        ---------------------------------------------
-        """
+        channel = _20MHZ_FREQUENCY_CHANNEL_MAP.get(freq or 0, 0)
         if channel == 0:
             self.log.warning(
-                "COULD NOT MAP FREQUENCY FROM RADIO TAP HEADER FOUND IN ASSOCIATION FRAME"
+                "could not map frequency from radiotap header of %s; channel unknown",
+                frame.addr2,
             )
-        else:
-            self.log.debug("detected freq from assoc maps to channel %s", channel)
 
-        is_6ghz = False
-        if freq:
-            if freq > 2411 and freq < 2485:
-                band = "2.4GHz"
-            elif freq > 5100 and freq < 5900:
-                band = "5GHz"
-            elif freq > 5900 and freq < 7120:
-                band = "6GHz"
-                is_6ghz = True
-            else:
-                band = "unknown"
-        else:
-            band = "unknown"
+        band = frame_band(freq)
+        is_6ghz = band == "6GHz"
 
         ssid, oui_manuf, chipset, capabilities = self.analyze_assoc_req(frame, is_6ghz)
 
@@ -279,265 +193,167 @@ class Profiler:
             self.log.debug(
                 "Skipping frame from %s with invalid/corrupted SSID", frame.addr2
             )
-            return
+            return None
 
-        analysis_hash = hash(f"{frame.addr2}: {capabilities}")
+        # Reports are written per band, so a client on two bands is two profiles.
+        analysis_hash = hash(f"{frame.addr2} {band}: {capabilities}")
         if analysis_hash in self.analyzed_hash:
             self.log.info(
-                "already seen %s (capabilities hash=%s) this session, ignoring...",
+                "already analyzed %s on %s with identical capabilities, ignoring...",
                 frame.addr2,
-                analysis_hash,
-            )
-        else:
-            randomized = is_randomized(frame.addr2)
-            text_report_oui_manuf = oui_manuf
-            if randomized:
-                if oui_manuf is None:
-                    text_report_oui_manuf = "Randomized MAC"
-                else:
-                    text_report_oui_manuf = f"{oui_manuf} (Randomized MAC)"
-
-            self.last_manuf = oui_manuf
-            self.analyzed_hash[analysis_hash] = frame
-
-            if self.listen_only:
-                self.log.info(
-                    "discovered association request for %s to %s",
-                    frame.addr2,
-                    ssid,
-                )
-
-            text_report = self.generate_text_report(
-                text_report_oui_manuf,
-                chipset,
-                capabilities,
-                frame.addr2,
-                channel,
                 band,
-                ssid,
-                self.listen_only,
             )
+            return None
+        self.analyzed_hash.add(analysis_hash)
 
-            self.log.info("generating text report for %s\n%s", frame.addr2, text_report)
+        randomized = is_randomized(frame.addr2)
+        manuf_label = oui_manuf
+        if randomized:
+            if oui_manuf is None:
+                manuf_label = "Randomized MAC"
+            else:
+                manuf_label = f"{oui_manuf} (Randomized MAC)"
 
-            self.log.debug(
-                "writing textual reports for %s (capabilities hash=%s) to %s",
-                frame.addr2,
-                analysis_hash,
-                os.path.join(self.clients_dir, frame.addr2.replace(":", "-")),
-            )
+        client = ClientProfile(
+            mac=frame.addr2,
+            manuf_label=manuf_label,
+            chipset=chipset,
+            band=band,
+            channel=channel,
+            ssid=ssid,
+            capabilities=capabilities,
+            model=model or wps_model(frame),
+        )
+        text_report = self.generate_text_report(client)
+        self.log.info("generating text report for %s\n%s", frame.addr2, text_report)
+
+        if self.files_path is not None:
             self.write_analysis_to_file_system(
-                text_report,
-                capabilities,
-                frame,
-                oui_manuf,
-                chipset,
-                randomized,
-                band,
-                channel,
-                self.listen_only,
+                text_report, client, frame, oui_manuf, randomized
             )
 
-            self.client_profiled_count += 1
-
-            self.log.debug(
-                "%s clients profiled this session", self.client_profiled_count
-            )
+        self.profiles.append(client)
+        return client
 
     @staticmethod
-    def generate_text_report(
-        oui_manuf: str,
-        chipset: str,
-        capabilities: list[Capability],
-        client_mac: str,
-        channel: int,
-        band: str,
-        ssid: str,
-        listen_only: bool,
-    ) -> str:
+    def generate_text_report(client: ClientProfile) -> str:
         """Generate a report for output"""
         text_report = "-" * 45
-        if listen_only:
-            text_report += f"\n - SSID: {ssid}"
-        text_report += f"\n - Client MAC: {client_mac}"
-        text_report += f"\n - OUI manufacturer lookup: {oui_manuf or 'Unknown'}"
-        text_report += f"\n - Chipset lookup: {chipset or 'Unknown'}"
-        band_label = ""
-        if band[0] == "2":
-            band_label = "2.4 GHz"
-        elif band[0] == "5":
-            band_label = "5 GHz"
-        elif band[0] == "6":
-            band_label = "6 GHz"
-        else:
-            band_label = "Unknown"
-        text_report += f"\n - Frequency band: {band_label}"
-        text_report += f"\n - Capture channel: {channel}\n"
+        text_report += f"\n - SSID: {client.ssid}"
+        text_report += f"\n - Client MAC: {client.mac}"
+        text_report += (
+            f"\n - OUI manufacturer lookup: {client.manuf_label or 'Unknown'}"
+        )
+        if client.model:
+            text_report += f"\n - Model (WPS): {client.model}"
+        text_report += f"\n - Chipset lookup: {client.chipset or 'Unknown'}"
+        text_report += f"\n - Frequency band: {client.band_label}"
+        text_report += f"\n - Capture channel: {client.channel}\n"
         text_report += "-" * 45
         text_report += "\n"
 
-        for capability in capabilities:
-            if capability.name and capability.value:
-                out = f"{capability.name:<40} {capability.value}"
-                if out.strip():
-                    text_report += out + "\n"
+        for capability in client.reported_capabilities:
+            text_report += f"{capability.name:<40} {capability.value}\n"
 
-        text_report += "\n* Reported client capabilities are dependent on available features at the time of client association."
-        text_report += "\n** Reported channels do not factor local regulatory domain. Detected channel sets are assumed contiguous."
+        text_report += "\n" + "\n".join(REPORT_FOOTNOTES)
         return text_report
 
     def write_analysis_to_file_system(
         self,
         text_report: str,
-        capabilities: list[Capability],
+        client: ClientProfile,
         frame: Any,
         oui_manuf: str,
-        chipset: str,
         randomized: bool,
-        band: Any,
-        channel: Any,
-        listen_only: bool,
     ) -> None:
-        """Write report files out to directories on the WLAN Pi (supports multi-path)"""
+        """Write text, JSON and pcap reports per client plus a daily CSV"""
         log = logging.getLogger(inspect.stack()[0][3])
-        client_mac = frame.addr2.replace(":", "-", 5)
+        client_mac = client.mac.replace(":", "-", 5)
+        files_path = str(self.files_path)
+        reports_dir = os.path.join(files_path, "reports")
+        csv_file = os.path.join(
+            reports_dir, f"profiler-{time.strftime('%Y-%m-%d')}.csv"
+        )
+        dest = os.path.join(files_path, "clients", client_mac)
 
-        for _path_idx, files_path in enumerate(self.files_path):
-            files_path_str = str(files_path)
-            clients_dir = os.path.join(files_path_str, "clients")
-            reports_dir = os.path.join(files_path_str, "reports")
-            csv_file = os.path.join(
-                reports_dir, f"profiler-{time.strftime('%Y-%m-%d')}.csv"
-            )
-            dest = os.path.join(clients_dir, client_mac)
+        try:
+            os.makedirs(dest, exist_ok=True)
+            os.makedirs(reports_dir, exist_ok=True)
+        except OSError:
+            log.exception("problem creating %s directory", dest)
+            return
 
-            if not os.path.isdir(dest):
-                try:
-                    os.makedirs(dest, exist_ok=True)
-                    set_directory_permissions(dest)
-                except OSError:
-                    log.exception("problem creating %s directory", dest)
-                    continue
+        features = {
+            capability.db_key: capability.db_value
+            for capability in client.capabilities
+            if capability.db_key
+        }
 
-            data = {}
+        data = {
+            "mac": client_mac,
+            "is_laa": randomized,
+            "manuf": oui_manuf,
+            "chipset": client.chipset,
+            "capture_ssid": client.ssid,
+            "capture_bssid": getattr(frame, "addr1", "") or "",
+        }
 
-            data["mac"] = client_mac
-            data["is_laa"] = randomized
-            data["manuf"] = oui_manuf
-            data["chipset"] = chipset
-
-            if hasattr(frame, "info") and frame.info:
-                try:
-                    data["capture_ssid"] = frame.info.decode("utf-8", errors="ignore")
-                except (AttributeError, UnicodeDecodeError):
-                    data["capture_ssid"] = (
-                        self.config.get("GENERAL", {}).get("ssid", "")
-                        if self.config
-                        else ""
-                    )
-            elif listen_only:
-                data["capture_ssid"] = ""
-            else:
-                data["capture_ssid"] = (
-                    self.config.get("GENERAL", {}).get("ssid", "")
-                    if self.config
-                    else ""
-                )
-
-            if hasattr(frame, "addr1"):
-                data["capture_bssid"] = frame.addr1
-            else:
-                data["capture_bssid"] = ""
-
-            if data.get("capture_bssid"):
-                try:
-                    data["capture_manuf"] = (
-                        self.lookup.get_manuf(data["capture_bssid"])
-                        if self.lookup
-                        else "Unknown"
-                    ) or "Unknown"
-                except Exception:
-                    data["capture_manuf"] = "Unknown"
-            else:
+        if data["capture_bssid"]:
+            try:
+                data["capture_manuf"] = (
+                    self.lookup.get_manuf(data["capture_bssid"])
+                    if self.lookup
+                    else None
+                ) or "Unknown"
+            except Exception:
                 data["capture_manuf"] = "Unknown"
+        else:
+            data["capture_manuf"] = "Unknown"
 
-            data["capture_band"] = str(band[0]) if band != "unknown" else "0"
-            data["capture_channel"] = channel
+        data["capture_band"] = client.band[0] if client.band != "unknown" else "0"
+        data["capture_channel"] = client.channel
+        data["features"] = features
+        data["pcapng"] = json.dumps(bytes(frame), cls=Base64Encoder)
+        data["schema_version"] = 2
+        data["profiler_version"] = __version__
+        data["capture_source"] = "external"
 
-            features = {}
-            for capability in capabilities:
-                if capability.db_key:
-                    features[capability.db_key] = capability.db_value
-            data["features"] = features
-            data["pcapng"] = json.dumps(bytes(frame), cls=Base64Encoder)
-            data["schema_version"] = 2
-            data["profiler_version"] = __version__
+        band_suffix = "" if client.band == "unknown" else f"_{client.band}"
+        text_filename = os.path.join(dest, f"{client_mac}{band_suffix}.txt")
+        json_filename = os.path.join(dest, f"{client_mac}{band_suffix}.json")
+        pcap_filename = os.path.join(dest, f"{client_mac}{band_suffix}.pcap")
 
-            if self.pcap_analysis:
-                data["capture_source"] = "external"
-            else:
-                data["capture_source"] = "profiler"
+        try:
+            log.debug("writing json report to %s", json_filename)
+            with open(json_filename, "w") as write_json_file:
+                json.dump(data, write_json_file)
 
-            band_suffix = ""
-            if band == "unknown":
-                band_suffix = ""
-            else:
-                band_suffix = f"_{band}"
+            log.debug("writing text report to %s", text_filename)
+            with open(text_filename, "w", encoding="utf-8") as file_writer:
+                file_writer.write(text_report)
 
-            text_filename = os.path.join(dest, f"{client_mac}{band_suffix}.txt")
-
-            json_filename = os.path.join(dest, f"{client_mac}{band_suffix}.json")
-
-            try:
-                log.debug("writing json report to %s", json_filename)
-                with open(json_filename, "w") as write_json_file:
-                    json.dump(data, write_json_file)
-                set_file_permissions(json_filename)
-
-                log.debug("writing text report to %s", text_filename)
-                with open(text_filename, "w") as file_writer:
-                    file_writer.write(text_report)
-                set_file_permissions(text_filename)
-
-            except OSError:
-                log.exception(
-                    "error creating flat files to dump client info (%s)", text_filename
-                )
-                continue
-
-            out_row = {"Client_Mac": client_mac, "OUI_Manuf": oui_manuf}
-
-            out_fieldnames = ["Client_Mac", "OUI_Manuf"]
-
-            for capability in capabilities:
-                if capability.db_key:
-                    features[capability.db_key] = capability.db_value
-
-            for capability in capabilities:
-                if capability.db_key is not None and capability.db_value is not None:
-                    out_fieldnames.append(capability.db_key)
-                    out_row[capability.db_key] = capability.db_value
-
-            pcap_filename = os.path.splitext(text_filename)[0] + ".pcap"
             log.debug("writing to %s", pcap_filename)
-            try:
-                wrpcap(pcap_filename, [frame])
-                set_file_permissions(pcap_filename)
-            except OSError:
-                log.exception(
-                    "error creating pcap file to dump client frame (%s)", pcap_filename
-                )
-                continue
+            wrpcap(pcap_filename, [frame])
+        except OSError:
+            log.exception("error writing reports for %s to %s", client.mac, dest)
+            return
 
-            if not os.path.exists(csv_file):
-                with open(csv_file, mode="w") as file_obj:
-                    csv_writer = csv.DictWriter(file_obj, fieldnames=out_fieldnames)
-                    csv_writer.writeheader()
-                set_file_permissions(csv_file)
+        out_row: dict[str, Any] = {"Client_Mac": client_mac, "OUI_Manuf": oui_manuf}
+        out_fieldnames = ["Client_Mac", "OUI_Manuf"]
+        for capability in client.capabilities:
+            if capability.db_key and capability.db_value is not None:
+                out_fieldnames.append(capability.db_key)
+                out_row[capability.db_key] = capability.db_value
 
-            with open(csv_file, mode="a") as file_obj:
+        try:
+            write_header = not os.path.exists(csv_file)
+            with open(csv_file, mode="a", newline="", encoding="utf-8") as file_obj:
                 csv_writer = csv.DictWriter(file_obj, fieldnames=out_fieldnames)
+                if write_header:
+                    csv_writer.writeheader()
                 csv_writer.writerow(out_row)
+        except OSError:
+            log.exception("error writing %s", csv_file)
 
     @staticmethod
     def process_information_elements(buffer: bytes) -> dict[Any, Any]:
@@ -933,17 +749,13 @@ class Profiler:
         return [dot11k]
 
     @staticmethod
-    def analyze_ft_capabilities_ie(
-        dot11_elt_dict: dict[Any, Any], ft_disabled: bool
-    ) -> list[Capability]:
+    def analyze_ft_capabilities_ie(dot11_elt_dict: dict[Any, Any]) -> list[Capability]:
         """Parse FT (Fast Transition) Capabilities IE for 802.11r support.
 
         Detects 802.11r fast BSS transition support via mobility domain element.
-        Can be disabled via ft_disabled flag for testing compatibility with legacy clients.
 
         Args:
             dot11_elt_dict: Dictionary containing parsed 802.11 information elements
-            ft_disabled: If True, suppresses FT advertising even if client supports it
 
         Returns:
             List[Capability]: Single-element list with dot11r support status
@@ -954,13 +766,9 @@ class Profiler:
         dot11r = Capability(
             name="802.11r", value="Not reported*", db_key="dot11r", db_value=-1
         )
-        if ft_disabled:
-            dot11r.value = "Reporting disabled (--no11r option used)"
-        elif FT_CAPABILITIES_IE_TAG in dot11_elt_dict:
+        if FT_CAPABILITIES_IE_TAG in dot11_elt_dict:
             dot11r.value = "Supported"
             dot11r.db_value = 1
-        else:
-            pass
 
         return [dot11r]
 
@@ -1398,9 +1206,7 @@ class Profiler:
         return [six_ghz_operating_class_cap]
 
     @staticmethod
-    def analyze_extension_ies(
-        dot11_elt_dict: dict[Any, Any], he_disabled: bool, be_disabled: bool
-    ) -> list[Capability]:
+    def analyze_extension_ies(dot11_elt_dict: dict[Any, Any]) -> list[Capability]:
         """Check for 802.11ax and 802.11be support"""
         dot11ax = Capability(
             name="802.11ax",
@@ -1467,128 +1273,125 @@ class Profiler:
 
         log = logging.getLogger("profiler")
 
-        if he_disabled:
-            dot11ax.value = "Reporting disabled (--no11ax option used)"
-        else:
-            if IE_EXT_TAG in dot11_elt_dict:
-                ext_ie_ids = [
-                    int(str(element_data[0]))
-                    for element_data in dot11_elt_dict[IE_EXT_TAG]
-                    if element_data
-                ]
-                log.debug(
-                    f"Extension IEs (tag 255) found: {ext_ie_ids} (35=HE Caps, 36=HE Op, 39=6GHz, 107=MLE, 108=EHT Caps)"
-                )
+        if IE_EXT_TAG in dot11_elt_dict:
+            ext_ie_ids = [
+                int(str(element_data[0]))
+                for element_data in dot11_elt_dict[IE_EXT_TAG]
+                if element_data
+            ]
+            log.debug(
+                f"Extension IEs (tag 255) found: {ext_ie_ids} (35=HE Caps, 36=HE Op, 39=6GHz, 107=MLE, 108=EHT Caps)"
+            )
 
-                for element_data in dot11_elt_dict[IE_EXT_TAG]:
-                    if not element_data:
-                        continue
-                    ext_ie_id = int(str(element_data[0]))
+            for element_data in dot11_elt_dict[IE_EXT_TAG]:
+                if not element_data:
+                    continue
+                ext_ie_id = int(str(element_data[0]))
 
-                    if ext_ie_id == HE_CAPABILITIES_IE_EXT_TAG:
-                        if len(element_data) < 20:
-                            log.debug(
-                                "Skipping truncated HE Capabilities IE (%d bytes)",
-                                len(element_data),
-                            )
-                            continue
-
-                        dot11ax.value = "Supported"
-                        dot11ax.db_value = 1
-
-                        nss, mcs_sorted = Profiler._parse_mcs_nss(
-                            [element_data[18], element_data[19]], "0-9", "0-11"
+                if ext_ie_id == HE_CAPABILITIES_IE_EXT_TAG:
+                    if len(element_data) < 20:
+                        log.debug(
+                            "Skipping truncated HE Capabilities IE (%d bytes)",
+                            len(element_data),
                         )
-                        mcs_str = (
-                            ", ".join(mcs_sorted)
-                            if len(mcs_sorted) > 1
-                            else (mcs_sorted[0] if mcs_sorted else "")
-                        )
-                        dot11ax.value = "Supported"
-                        dot11ax_mcs.value = mcs_str
-                        dot11ax_mcs.db_value = mcs_str
-                        dot11ax_nss.value = str(nss)
-                        dot11ax_nss.db_value = nss
-
-                        onesixty_octet = element_data[7]
-                        if get_bit(onesixty_octet, 3):
-                            dot11ax_160_mhz.value = "Supported"
-                            dot11ax_160_mhz.db_value = 1
-                        else:
-                            dot11ax_160_mhz.value = "Not supported"
-                            dot11ax_160_mhz.db_value = 0
-
-                        twt_octet = element_data[1]
-                        if get_bit(twt_octet, 1):
-                            dot11ax_twt.value = "Supported"
-                            dot11ax_twt.db_value = 1
-                        else:
-                            dot11ax_twt.value = "Not supported"
-                            dot11ax_twt.db_value = 0
-
-                        puncture_preamble_support = any(
-                            get_bit(element_data[8], bit_position)
-                            for bit_position in range(4)
-                        )
-                        if puncture_preamble_support:
-                            dot11ax_punctured_preamble.value = "Supported"
-                            dot11ax_punctured_preamble.db_value = 1
-                        else:
-                            dot11ax_punctured_preamble.value = "Not supported"
-                            dot11ax_punctured_preamble.db_value = 0
-
-                        su_beamformee_support = get_bit(element_data[11], 0)
-                        if su_beamformee_support:
-                            dot11ax_he_su_beamformee.value = "Supported"
-                            dot11ax_he_su_beamformee.db_value = 1
-                        else:
-                            dot11ax_he_su_beamformee.value = "Not supported"
-                            dot11ax_he_su_beamformee.db_value = 0
-
-                        he_bf_sts_octet = element_data[11]
-                        he_bf_sts_value = (
-                            (int(get_bit(he_bf_sts_octet, 4)) << 2)
-                            | (int(get_bit(he_bf_sts_octet, 3)) << 1)
-                            | int(get_bit(he_bf_sts_octet, 2))
-                        )
-                        dot11ax_he_beamformee_sts.db_value = he_bf_sts_value
-
-                        he_er_su_ppdu_support = get_bit(element_data[15], 0)
-                        if he_er_su_ppdu_support:
-                            dot11ax_he_er_su_ppdu.value = "Supported"
-                            dot11ax_he_er_su_ppdu.db_value = 1
-                        else:
-                            dot11ax_he_er_su_ppdu.value = "Not supported"
-                            dot11ax_he_er_su_ppdu.db_value = 0
-
-                        uora_support = get_bit(element_data[4], 2)
-                        if uora_support:
-                            dot11ax_uora.value = "Supported"
-                            dot11ax_uora.db_value = 1
-                        else:
-                            dot11ax_uora.value = "Not supported"
-                            dot11ax_uora.db_value = 0
-
-                        bsr_support = get_bit(element_data[3], 3)
-                        if bsr_support:
-                            dot11ax_bsr.value = "Supported"
-                            dot11ax_bsr.db_value = 1
-                        else:
-                            dot11ax_bsr.value = "Not supported"
-                            dot11ax_bsr.db_value = 0
                         continue
 
-                    if ext_ie_id == HE_SPATIAL_REUSE_IE_EXT_TAG:
-                        dot11ax_spatial_reuse.db_value = 1
+                    dot11ax.value = "Supported"
+                    dot11ax.db_value = 1
 
-                    if ext_ie_id == HE_6_GHZ_BAND_CAP_IE_EXT_TAG:
-                        dot11ax_six_ghz.name = "6 GHz Capability"
-                        dot11ax_six_ghz.value = "Supported"
-                        dot11ax_six_ghz.db_value = 1
+                    nss, mcs_sorted = Profiler._parse_mcs_nss(
+                        [element_data[18], element_data[19]], "0-9", "0-11"
+                    )
+                    mcs_str = (
+                        ", ".join(mcs_sorted)
+                        if len(mcs_sorted) > 1
+                        else (mcs_sorted[0] if mcs_sorted else "")
+                    )
+                    dot11ax.value = "Supported"
+                    dot11ax_mcs.value = mcs_str
+                    dot11ax_mcs.db_value = mcs_str
+                    dot11ax_nss.value = str(nss)
+                    dot11ax_nss.db_value = nss
 
-                    if ext_ie_id == HE_CAPABILITIES_IE_EXT_TAG:
-                        dot11ax.value = "Supported"
-                        dot11ax.db_value = 1
+                    onesixty_octet = element_data[7]
+                    if get_bit(onesixty_octet, 3):
+                        dot11ax_160_mhz.value = "Supported"
+                        dot11ax_160_mhz.db_value = 1
+                    else:
+                        dot11ax_160_mhz.value = "Not supported"
+                        dot11ax_160_mhz.db_value = 0
+
+                    twt_octet = element_data[1]
+                    if get_bit(twt_octet, 1):
+                        dot11ax_twt.value = "Supported"
+                        dot11ax_twt.db_value = 1
+                    else:
+                        dot11ax_twt.value = "Not supported"
+                        dot11ax_twt.db_value = 0
+
+                    puncture_preamble_support = any(
+                        get_bit(element_data[8], bit_position)
+                        for bit_position in range(4)
+                    )
+                    if puncture_preamble_support:
+                        dot11ax_punctured_preamble.value = "Supported"
+                        dot11ax_punctured_preamble.db_value = 1
+                    else:
+                        dot11ax_punctured_preamble.value = "Not supported"
+                        dot11ax_punctured_preamble.db_value = 0
+
+                    su_beamformee_support = get_bit(element_data[11], 0)
+                    if su_beamformee_support:
+                        dot11ax_he_su_beamformee.value = "Supported"
+                        dot11ax_he_su_beamformee.db_value = 1
+                    else:
+                        dot11ax_he_su_beamformee.value = "Not supported"
+                        dot11ax_he_su_beamformee.db_value = 0
+
+                    he_bf_sts_octet = element_data[11]
+                    he_bf_sts_value = (
+                        (int(get_bit(he_bf_sts_octet, 4)) << 2)
+                        | (int(get_bit(he_bf_sts_octet, 3)) << 1)
+                        | int(get_bit(he_bf_sts_octet, 2))
+                    )
+                    dot11ax_he_beamformee_sts.db_value = he_bf_sts_value
+
+                    he_er_su_ppdu_support = get_bit(element_data[15], 0)
+                    if he_er_su_ppdu_support:
+                        dot11ax_he_er_su_ppdu.value = "Supported"
+                        dot11ax_he_er_su_ppdu.db_value = 1
+                    else:
+                        dot11ax_he_er_su_ppdu.value = "Not supported"
+                        dot11ax_he_er_su_ppdu.db_value = 0
+
+                    uora_support = get_bit(element_data[4], 2)
+                    if uora_support:
+                        dot11ax_uora.value = "Supported"
+                        dot11ax_uora.db_value = 1
+                    else:
+                        dot11ax_uora.value = "Not supported"
+                        dot11ax_uora.db_value = 0
+
+                    bsr_support = get_bit(element_data[3], 3)
+                    if bsr_support:
+                        dot11ax_bsr.value = "Supported"
+                        dot11ax_bsr.db_value = 1
+                    else:
+                        dot11ax_bsr.value = "Not supported"
+                        dot11ax_bsr.db_value = 0
+                    continue
+
+                if ext_ie_id == HE_SPATIAL_REUSE_IE_EXT_TAG:
+                    dot11ax_spatial_reuse.db_value = 1
+
+                if ext_ie_id == HE_6_GHZ_BAND_CAP_IE_EXT_TAG:
+                    dot11ax_six_ghz.name = "6 GHz Capability"
+                    dot11ax_six_ghz.value = "Supported"
+                    dot11ax_six_ghz.db_value = 1
+
+                if ext_ie_id == HE_CAPABILITIES_IE_EXT_TAG:
+                    dot11ax.value = "Supported"
+                    dot11ax.db_value = 1
 
         dot11be = Capability(
             name="802.11be",
@@ -1722,217 +1525,206 @@ class Profiler:
             db_value=-1,
         )
 
-        if be_disabled:
-            dot11be.value = "Reporting disabled (--no11be option used)"
-        else:
-            if IE_EXT_TAG in dot11_elt_dict:
-                for element_data in dot11_elt_dict[IE_EXT_TAG]:
-                    if not element_data:
-                        continue
-                    ext_ie_id = int(str(element_data[0]))
+        if IE_EXT_TAG in dot11_elt_dict:
+            for element_data in dot11_elt_dict[IE_EXT_TAG]:
+                if not element_data:
+                    continue
+                ext_ie_id = int(str(element_data[0]))
 
-                    if ext_ie_id == EHT_CAPABILITIES_IE_EXT_TAG:
-                        dot11be.value = "Supported"
-                        dot11be.db_value = 1
+                if ext_ie_id == EHT_CAPABILITIES_IE_EXT_TAG:
+                    dot11be.value = "Supported"
+                    dot11be.db_value = 1
 
-                        if len(element_data) >= 3:
-                            eht_mac_caps = element_data[1] | (element_data[2] << 8)
+                    if len(element_data) >= 3:
+                        eht_mac_caps = element_data[1] | (element_data[2] << 8)
 
-                            if eht_mac_caps & 0x0001:
-                                dot11be_epcs.value = "Supported"
-                                dot11be_epcs.db_value = 1
+                        if eht_mac_caps & 0x0001:
+                            dot11be_epcs.value = "Supported"
+                            dot11be_epcs.db_value = 1
+                        else:
+                            dot11be_epcs.value = "Not supported"
+                            dot11be_epcs.db_value = 0
+
+                        if eht_mac_caps & 0x0002:
+                            dot11be_om_control.value = "Supported"
+                            dot11be_om_control.db_value = 1
+                        else:
+                            dot11be_om_control.value = "Not supported"
+                            dot11be_om_control.db_value = 0
+
+                        if eht_mac_caps & 0x0010:
+                            dot11be_rtwt.value = "Supported"
+                            dot11be_rtwt.db_value = 1
+                        else:
+                            dot11be_rtwt.value = "Not supported"
+                            dot11be_rtwt.db_value = 0
+
+                        if eht_mac_caps & 0x0020:
+                            dot11be_scs_traffic.value = "Supported"
+                            dot11be_scs_traffic.db_value = 1
+                        else:
+                            dot11be_scs_traffic.value = "Not supported"
+                            dot11be_scs_traffic.db_value = 0
+
+                    if len(element_data) >= 5:
+                        eht_phy_bits_0_15 = element_data[3] | (element_data[4] << 8)
+
+                        if eht_phy_bits_0_15 & 0x0040:
+                            dot11be_su_beamformee.value = "Supported"
+                            dot11be_su_beamformee.db_value = 1
+                        else:
+                            dot11be_su_beamformee.value = "Not supported"
+                            dot11be_su_beamformee.db_value = 0
+
+                        if eht_phy_bits_0_15 & 0x0002:
+                            dot11be_320_mhz.value = "Supported"
+                            dot11be_320_mhz.db_value = 1
+                        else:
+                            dot11be_320_mhz.value = "Not supported"
+                            dot11be_320_mhz.db_value = 0
+
+                    if len(element_data) >= 11:
+                        eht_phy_bits_40_63 = (
+                            element_data[8]
+                            | (element_data[9] << 8)
+                            | (element_data[10] << 16)
+                        )
+
+                        mcs15_bits = (eht_phy_bits_40_63 & 0x007800) >> 11
+                        if mcs15_bits > 0:
+                            dot11be_mcs15_support.value = "Supported"
+                            dot11be_mcs15_support.db_value = mcs15_bits
+                        else:
+                            dot11be_mcs15_support.value = "Not supported"
+                            dot11be_mcs15_support.db_value = 0
+
+                        if eht_phy_bits_40_63 & 0x008000:
+                            dot11be_eht_dup_6ghz.value = "Supported"
+                            dot11be_eht_dup_6ghz.db_value = 1
+                        else:
+                            dot11be_eht_dup_6ghz.value = "Not supported"
+                            dot11be_eht_dup_6ghz.db_value = 0
+
+                    if len(element_data) >= 15:
+                        mcs_nss_offset = 12
+
+                        if len(element_data) >= mcs_nss_offset + 3:
+                            nss = 0
+                            mcs = []
+
+                            for byte_idx in range(3):
+                                byte_val = element_data[mcs_nss_offset + byte_idx]
+                                rx_nss = byte_val & 0x0F
+
+                                if rx_nss < 15:
+                                    nss = max(nss, rx_nss)
+
+                                if byte_idx == 0 and rx_nss > 0:
+                                    mcs.append("0-9")
+                                elif byte_idx == 1 and rx_nss > 0:
+                                    mcs.append("10-11")
+                                elif byte_idx == 2 and rx_nss > 0:
+                                    mcs.append("12-13")
+
+                            if nss > 0:
+                                mcs = sorted(set(mcs))
+                                mcs_str = (
+                                    ", ".join(mcs)
+                                    if len(mcs) > 1
+                                    else mcs[0]
+                                    if mcs
+                                    else ""
+                                )
+
+                                if mcs_str:
+                                    dot11be_nss.value = str(nss)
+                                    dot11be_nss.db_value = nss
+                                    dot11be_mcs.value = mcs_str
+                                    dot11be_mcs.db_value = mcs_str
+
+                if ext_ie_id == MLE_EXT_TAG:
+                    dot11be_mle.value = "Supported"
+                    dot11be_mle.db_value = 1
+
+                    if len(element_data) >= 3:
+                        mlc_control = element_data[1] | (element_data[2] << 8)
+
+                        mlc_type_val = mlc_control & 0x0007
+                        dot11be_mle_mlc_type.value = str(mlc_type_val)
+                        dot11be_mle_mlc_type.db_value = mlc_type_val
+
+                        eml_capa_present = (mlc_control & 0x0080) != 0
+                        mld_capa_present = (mlc_control & 0x0100) != 0
+
+                        if len(element_data) < 4:
+                            continue
+
+                        element_data[3]
+                        offset = 4
+
+                        if mlc_type_val == 0:
+                            offset += 6
+
+                        if mlc_control & 0x0010:
+                            offset += 1
+                        if mlc_control & 0x0020:
+                            offset += 1
+                        if mlc_control & 0x0040:
+                            offset += 2
+
+                        if eml_capa_present and offset + 2 <= len(element_data):
+                            eml_caps = element_data[offset] | (
+                                element_data[offset + 1] << 8
+                            )
+                            offset += 2
+
+                            if eml_caps & 0x0001:
+                                dot11be_mle_emlsr_support.value = "Supported"
+                                dot11be_mle_emlsr_support.db_value = 1
                             else:
-                                dot11be_epcs.value = "Not supported"
-                                dot11be_epcs.db_value = 0
+                                dot11be_mle_emlsr_support.value = "Not supported"
+                                dot11be_mle_emlsr_support.db_value = 0
 
-                            if eht_mac_caps & 0x0002:
-                                dot11be_om_control.value = "Supported"
-                                dot11be_om_control.db_value = 1
+                            padding_val = (eml_caps >> 1) & 0x0007
+                            dot11be_mle_emlsr_padding_delay.value = str(padding_val)
+                            dot11be_mle_emlsr_padding_delay.db_value = padding_val
+
+                            transition_val = (eml_caps >> 4) & 0x0007
+                            dot11be_mle_emlsr_transition_delay.value = str(
+                                transition_val
+                            )
+                            dot11be_mle_emlsr_transition_delay.db_value = transition_val
+
+                            if eml_caps & 0x0080:
+                                dot11be_mle_emlmr_support.value = "Supported"
+                                dot11be_mle_emlmr_support.db_value = 1
                             else:
-                                dot11be_om_control.value = "Not supported"
-                                dot11be_om_control.db_value = 0
+                                dot11be_mle_emlmr_support.value = "Not supported"
+                                dot11be_mle_emlmr_support.db_value = 0
 
-                            if eht_mac_caps & 0x0010:
-                                dot11be_rtwt.value = "Supported"
-                                dot11be_rtwt.db_value = 1
-                            else:
-                                dot11be_rtwt.value = "Not supported"
-                                dot11be_rtwt.db_value = 0
-
-                            if eht_mac_caps & 0x0020:
-                                dot11be_scs_traffic.value = "Supported"
-                                dot11be_scs_traffic.db_value = 1
-                            else:
-                                dot11be_scs_traffic.value = "Not supported"
-                                dot11be_scs_traffic.db_value = 0
-
-                        if len(element_data) >= 5:
-                            eht_phy_bits_0_15 = element_data[3] | (element_data[4] << 8)
-
-                            if eht_phy_bits_0_15 & 0x0040:
-                                dot11be_su_beamformee.value = "Supported"
-                                dot11be_su_beamformee.db_value = 1
-                            else:
-                                dot11be_su_beamformee.value = "Not supported"
-                                dot11be_su_beamformee.db_value = 0
-
-                            if eht_phy_bits_0_15 & 0x0002:
-                                dot11be_320_mhz.value = "Supported"
-                                dot11be_320_mhz.db_value = 1
-                            else:
-                                dot11be_320_mhz.value = "Not supported"
-                                dot11be_320_mhz.db_value = 0
-
-                        if len(element_data) >= 11:
-                            eht_phy_bits_40_63 = (
-                                element_data[8]
-                                | (element_data[9] << 8)
-                                | (element_data[10] << 16)
+                        if mld_capa_present and offset + 2 <= len(element_data):
+                            mld_caps = element_data[offset] | (
+                                element_data[offset + 1] << 8
                             )
 
-                            mcs15_bits = (eht_phy_bits_40_63 & 0x007800) >> 11
-                            if mcs15_bits > 0:
-                                dot11be_mcs15_support.value = "Supported"
-                                dot11be_mcs15_support.db_value = mcs15_bits
+                            max_links_val = mld_caps & 0x000F
+                            dot11be_mle_max_simultaneous_links.value = str(
+                                max_links_val
+                            )
+                            dot11be_mle_max_simultaneous_links.db_value = max_links_val
+
+                            t2lm_val = (mld_caps >> 5) & 0x0003
+                            dot11be_mle_t2lm_negotiation_support.value = str(t2lm_val)
+                            dot11be_mle_t2lm_negotiation_support.db_value = t2lm_val
+
+                            if mld_caps & 0x2000:
+                                dot11be_mle_link_reconfig_support.value = "Supported"
+                                dot11be_mle_link_reconfig_support.db_value = 1
                             else:
-                                dot11be_mcs15_support.value = "Not supported"
-                                dot11be_mcs15_support.db_value = 0
-
-                            if eht_phy_bits_40_63 & 0x008000:
-                                dot11be_eht_dup_6ghz.value = "Supported"
-                                dot11be_eht_dup_6ghz.db_value = 1
-                            else:
-                                dot11be_eht_dup_6ghz.value = "Not supported"
-                                dot11be_eht_dup_6ghz.db_value = 0
-
-                        if len(element_data) >= 15:
-                            mcs_nss_offset = 12
-
-                            if len(element_data) >= mcs_nss_offset + 3:
-                                nss = 0
-                                mcs = []
-
-                                for byte_idx in range(3):
-                                    byte_val = element_data[mcs_nss_offset + byte_idx]
-                                    rx_nss = byte_val & 0x0F
-
-                                    if rx_nss < 15:
-                                        nss = max(nss, rx_nss)
-
-                                    if byte_idx == 0 and rx_nss > 0:
-                                        mcs.append("0-9")
-                                    elif byte_idx == 1 and rx_nss > 0:
-                                        mcs.append("10-11")
-                                    elif byte_idx == 2 and rx_nss > 0:
-                                        mcs.append("12-13")
-
-                                if nss > 0:
-                                    mcs = sorted(set(mcs))
-                                    mcs_str = (
-                                        ", ".join(mcs)
-                                        if len(mcs) > 1
-                                        else mcs[0]
-                                        if mcs
-                                        else ""
-                                    )
-
-                                    if mcs_str:
-                                        dot11be_nss.value = str(nss)
-                                        dot11be_nss.db_value = nss
-                                        dot11be_mcs.value = mcs_str
-                                        dot11be_mcs.db_value = mcs_str
-
-                    if ext_ie_id == MLE_EXT_TAG:
-                        dot11be_mle.value = "Supported"
-                        dot11be_mle.db_value = 1
-
-                        if len(element_data) >= 3:
-                            mlc_control = element_data[1] | (element_data[2] << 8)
-
-                            mlc_type_val = mlc_control & 0x0007
-                            dot11be_mle_mlc_type.value = str(mlc_type_val)
-                            dot11be_mle_mlc_type.db_value = mlc_type_val
-
-                            eml_capa_present = (mlc_control & 0x0080) != 0
-                            mld_capa_present = (mlc_control & 0x0100) != 0
-
-                            if len(element_data) < 4:
-                                continue
-
-                            element_data[3]
-                            offset = 4
-
-                            if mlc_type_val == 0:
-                                offset += 6
-
-                            if mlc_control & 0x0010:
-                                offset += 1
-                            if mlc_control & 0x0020:
-                                offset += 1
-                            if mlc_control & 0x0040:
-                                offset += 2
-
-                            if eml_capa_present and offset + 2 <= len(element_data):
-                                eml_caps = element_data[offset] | (
-                                    element_data[offset + 1] << 8
+                                dot11be_mle_link_reconfig_support.value = (
+                                    "Not supported"
                                 )
-                                offset += 2
-
-                                if eml_caps & 0x0001:
-                                    dot11be_mle_emlsr_support.value = "Supported"
-                                    dot11be_mle_emlsr_support.db_value = 1
-                                else:
-                                    dot11be_mle_emlsr_support.value = "Not supported"
-                                    dot11be_mle_emlsr_support.db_value = 0
-
-                                padding_val = (eml_caps >> 1) & 0x0007
-                                dot11be_mle_emlsr_padding_delay.value = str(padding_val)
-                                dot11be_mle_emlsr_padding_delay.db_value = padding_val
-
-                                transition_val = (eml_caps >> 4) & 0x0007
-                                dot11be_mle_emlsr_transition_delay.value = str(
-                                    transition_val
-                                )
-                                dot11be_mle_emlsr_transition_delay.db_value = (
-                                    transition_val
-                                )
-
-                                if eml_caps & 0x0080:
-                                    dot11be_mle_emlmr_support.value = "Supported"
-                                    dot11be_mle_emlmr_support.db_value = 1
-                                else:
-                                    dot11be_mle_emlmr_support.value = "Not supported"
-                                    dot11be_mle_emlmr_support.db_value = 0
-
-                            if mld_capa_present and offset + 2 <= len(element_data):
-                                mld_caps = element_data[offset] | (
-                                    element_data[offset + 1] << 8
-                                )
-
-                                max_links_val = mld_caps & 0x000F
-                                dot11be_mle_max_simultaneous_links.value = str(
-                                    max_links_val
-                                )
-                                dot11be_mle_max_simultaneous_links.db_value = (
-                                    max_links_val
-                                )
-
-                                t2lm_val = (mld_caps >> 5) & 0x0003
-                                dot11be_mle_t2lm_negotiation_support.value = str(
-                                    t2lm_val
-                                )
-                                dot11be_mle_t2lm_negotiation_support.db_value = t2lm_val
-
-                                if mld_caps & 0x2000:
-                                    dot11be_mle_link_reconfig_support.value = (
-                                        "Supported"
-                                    )
-                                    dot11be_mle_link_reconfig_support.db_value = 1
-                                else:
-                                    dot11be_mle_link_reconfig_support.value = (
-                                        "Not supported"
-                                    )
-                                    dot11be_mle_link_reconfig_support.db_value = 0
+                                dot11be_mle_link_reconfig_support.db_value = 0
 
         return [
             dot11ax,
@@ -2024,9 +1816,7 @@ class Profiler:
 
         capabilities += self.analyze_rm_capabilities_ie(dot11_elt_dict)
 
-        capabilities += self.analyze_ft_capabilities_ie(
-            dot11_elt_dict, self.ft_disabled
-        )
+        capabilities += self.analyze_ft_capabilities_ie(dot11_elt_dict)
 
         capabilities += self.analyze_extended_capabilities_ie(dot11_elt_dict)
 
@@ -2038,9 +1828,7 @@ class Profiler:
 
         capabilities += self.analyze_vht_capabilities_ie(dot11_elt_dict)
 
-        capabilities += self.analyze_extension_ies(
-            dot11_elt_dict, self.he_disabled, self.be_disabled
-        )
+        capabilities += self.analyze_extension_ies(dot11_elt_dict)
 
         capabilities += self.analyze_operating_classes(dot11_elt_dict)
 

@@ -126,13 +126,10 @@ class TestEHTMACCapabilities:
     def test_epcs_support_detected(self):
         """Test EPCS (Emergency Preparedness Communications Service) - bit 0"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x01, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         epcs_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_epcs_support"), None
@@ -146,13 +143,10 @@ class TestEHTMACCapabilities:
     def test_om_control_support_detected(self):
         """Test OM Control (Operating Mode Control) - bit 1"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x02, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         om_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_om_support"), None
@@ -166,13 +160,10 @@ class TestEHTMACCapabilities:
     def test_rtwt_support_detected(self):
         """Test R-TWT (Restricted Target Wake Time) - bit 4"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x10, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         rtwt_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_rtwt_support"), None
@@ -186,13 +177,10 @@ class TestEHTMACCapabilities:
     def test_scs_traffic_description_support_detected(self):
         """Test SCS Traffic Description - bit 5"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x20, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         scs_traffic_cap = next(
             (
@@ -215,13 +203,10 @@ class TestEHTMACCapabilities:
     def test_all_eht_mac_capabilities_detected(self):
         """Test all four EHT MAC capabilities simultaneously"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x33, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         epcs_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_epcs_support"), None
@@ -253,13 +238,10 @@ class TestEHTMACCapabilities:
     def test_eht_mac_capabilities_all_not_supported(self):
         """Test EHT MAC capabilities all return 'Not supported' when bits are clear"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x00, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         epcs_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_epcs_support"), None
@@ -295,7 +277,6 @@ class TestEHTPHYCapabilities:
     def test_mcs15_support_detected(self):
         """Test MCS 15 support detection - PHY bits 40-63, mask 0x007800"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {
             255: [
@@ -306,9 +287,7 @@ class TestEHTPHYCapabilities:
             ]
         }
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mcs15_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_mcs15_support"), None
@@ -324,13 +303,10 @@ class TestEHTPHYCapabilities:
     def test_mcs15_support_not_detected(self):
         """Test MCS 15 not supported when bits are clear"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x00, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mcs15_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_mcs15_support"), None
@@ -344,7 +320,6 @@ class TestEHTPHYCapabilities:
     def test_eht_dup_mcs14_support_detected(self):
         """Test EHT DUP (MCS 14) in 6 GHz detection - PHY bits 40-63, mask 0x008000"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {
             255: [
@@ -373,9 +348,7 @@ class TestEHTPHYCapabilities:
             ]
         }
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mcs14_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_mcs14_support"), None
@@ -389,13 +362,10 @@ class TestEHTPHYCapabilities:
     def test_eht_dup_mcs14_support_not_detected(self):
         """Test EHT DUP (MCS 14) not supported when bit is clear"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x00, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mcs14_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_mcs14_support"), None
@@ -409,7 +379,6 @@ class TestEHTPHYCapabilities:
     def test_mcs14_and_mcs15_both_supported(self):
         """Test both MCS 14 and MCS 15 detected together"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {
             255: [
@@ -438,9 +407,7 @@ class TestEHTPHYCapabilities:
             ]
         }
 
-        capabilities = p.analyze_extension_ies(
-            mock_ie_dict, he_disabled=False, be_disabled=False
-        )
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mcs15_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_mcs15_support"), None
@@ -710,7 +677,6 @@ class TestMLECapabilities:
     def test_mle_basic_type0_detected(self):
         """Test MLE presence with Type 0 (Basic)"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {
             255: [
@@ -730,7 +696,7 @@ class TestMLECapabilities:
             ]
         }
 
-        capabilities = p.analyze_extension_ies(mock_ie_dict, False, False)
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mle_cap = next((c for c in capabilities if c.db_key == "dot11be_mle"), None)
         type_cap = next(
@@ -745,7 +711,6 @@ class TestMLECapabilities:
     def test_mle_with_mld_capabilities(self):
         """Test MLE with MLD Capabilities present"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {
             255: [
@@ -768,7 +733,7 @@ class TestMLECapabilities:
             ]
         }
 
-        capabilities = p.analyze_extension_ies(mock_ie_dict, False, False)
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         max_links_cap = next(
             (
@@ -809,7 +774,6 @@ class TestMLECapabilities:
     def test_mle_with_eml_capabilities(self):
         """Test MLE with EML Capabilities present"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {
             255: [
@@ -832,7 +796,7 @@ class TestMLECapabilities:
             ]
         }
 
-        capabilities = p.analyze_extension_ies(mock_ie_dict, False, False)
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         emlsr_cap = next(
             (c for c in capabilities if c.db_key == "dot11be_mle_emlsr_support"), None
@@ -869,11 +833,10 @@ class TestMLECapabilities:
     def test_mle_not_present(self):
         """Test MLE returns 'Not reported' when MLE IE is missing"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {255: [bytes([108, 0x00, 0x00]) + bytes([0x00] * 15)]}
 
-        capabilities = p.analyze_extension_ies(mock_ie_dict, False, False)
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mle_cap = next((c for c in capabilities if c.db_key == "dot11be_mle"), None)
         assert mle_cap is not None, "MLE capability not found"
@@ -884,7 +847,6 @@ class TestMLECapabilities:
     def test_mle_onePlus11_scenario(self):
         """Test MLE parsing matching OnePlus11 expected output"""
         p = profiler.Profiler()
-        p.be_disabled = False
 
         mock_ie_dict = {
             255: [
@@ -907,7 +869,7 @@ class TestMLECapabilities:
             ]
         }
 
-        capabilities = p.analyze_extension_ies(mock_ie_dict, False, False)
+        capabilities = p.analyze_extension_ies(mock_ie_dict)
 
         mle_cap = next((c for c in capabilities if c.db_key == "dot11be_mle"), None)
         type_cap = next(
@@ -959,14 +921,12 @@ class TestMalformedExtensionIEs:
     """Malformed extension IEs must not crash the capture session (phase 0)."""
 
     def test_empty_extension_ie_does_not_raise(self):
-        capabilities = profiler.Profiler.analyze_extension_ies(
-            {255: [b""]}, he_disabled=False, be_disabled=False
-        )
+        capabilities = profiler.Profiler.analyze_extension_ies({255: [b""]})
         assert isinstance(capabilities, list)
 
     def test_truncated_he_capabilities_ie_does_not_raise(self):
         capabilities = profiler.Profiler.analyze_extension_ies(
-            {255: [bytes([35, 0, 0])]}, he_disabled=False, be_disabled=False
+            {255: [bytes([35, 0, 0])]}
         )
         dot11ax = next(c for c in capabilities if c.db_key == "dot11ax")
         assert dot11ax.value != "Supported"
@@ -974,8 +934,6 @@ class TestMalformedExtensionIEs:
     def test_zero_length_entry_in_mixed_list_does_not_raise(self):
         capabilities = profiler.Profiler.analyze_extension_ies(
             {255: [bytes([35]) + bytes(19), b"", bytes([36, 0])]},
-            he_disabled=False,
-            be_disabled=False,
         )
         dot11ax = next(c for c in capabilities if c.db_key == "dot11ax")
         assert dot11ax.value == "Supported"

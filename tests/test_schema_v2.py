@@ -9,6 +9,20 @@
 Test schema v2 JSON output validation
 """
 
+import json
+from pathlib import Path
+
+import pytest
+
+from profiler import cli
+
+# 0xc6.pcapng carries a corrupted SSID, which is_valid_ssid rejects by design.
+PCAPS = sorted(
+    p
+    for p in (Path(__file__).parent / "pcaps").rglob("*.pcap*")
+    if p.name != "0xc6.pcapng"
+)
+
 SCHEMA_V2_REQUIRED_FIELDS = [
     "mac",
     "is_laa",
@@ -120,7 +134,6 @@ def test_validate_good_schema_v2():
 
     is_valid, errors = validate_schema_v2(good_data)
     assert is_valid, f"Valid data failed validation: {errors}"
-    print("✓ Valid schema v2 data passed validation")
 
 
 def test_validate_missing_field():
@@ -141,7 +154,6 @@ def test_validate_missing_field():
     is_valid, errors = validate_schema_v2(bad_data)
     assert not is_valid, "Invalid data passed validation"
     assert any("capture_ssid" in err for err in errors), "Missing field not detected"
-    print("✓ Missing field correctly detected")
 
 
 def test_validate_wrong_schema_version():
@@ -167,12 +179,18 @@ def test_validate_wrong_schema_version():
     assert any("schema_version" in err for err in errors), (
         "Wrong schema version not detected"
     )
-    print("✓ Wrong schema version correctly detected")
 
 
-if __name__ == "__main__":
-    print("Running schema v2 validation tests...")
-    test_validate_good_schema_v2()
-    test_validate_missing_field()
-    test_validate_wrong_schema_version()
-    print("\nAll tests passed! ✓")
+@pytest.mark.parametrize("pcap", PCAPS, ids=lambda p: p.name)
+def test_reports_written_from_pcap_match_schema_v2(pcap, tmp_path):
+    """Every JSON report written for the sample captures is schema v2"""
+    assert cli.run(["--pcap", str(pcap), "--files_path", str(tmp_path)]) == 0
+
+    reports = list((tmp_path / "clients").rglob("*.json"))
+    assert reports
+    for report in reports:
+        data = json.loads(report.read_text())
+        is_valid, errors = validate_schema_v2(data)
+        assert is_valid, f"{report.name}: {errors}"
+        assert set(EXPECTED_FEATURES) <= set(data["features"])
+        assert data["capture_source"] == "external"

@@ -1,223 +1,123 @@
-![versions](docs/images/profiler-pybadge-w-logo.svg) ![coverage-badge](coverage.svg) [![packagecloud-badge](https://img.shields.io/badge/deb-packagecloud.io-844fec.svg)](https://packagecloud.io/)
+# profiler-pcap
 
-# wlanpi-profiler
+Offline Wi-Fi client capability analyzer for pcap files.
 
-Profiler is a Wi-Fi client capability analyzer tool built for the [WLAN Pi](https://github.com/WLAN-Pi/).
-
-## What is it?
-
-The primary purpose is to automate the collection and analysis of association request frames to understand client Wi-Fi capabilities.
-
-Understanding client capabilities helps in:
-
-- **WLAN design** - Factor in client capabilities (spatial streams, Tx power, frequency bands)
-- **Troubleshooting** - Verify client support for 802.11k/r/v, PHY types, and channels
-- **Validation** - Confirm clients can support planned network features
-
-## Two operating modes
-
-**1. Live capture mode (WLAN Pi / Linux)**
-
-- Advertises a fake access point using hostapd or FakeAP
-- Captures client association requests in real-time
-- Requires Linux with supported Wi-Fi adapter
-
-**2. Pcap analysis mode (cross-platform)**
-
-- Analyzes pre-captured `.pcap` files offline
-- No special hardware required - uses built-in Scapy parsing
-- Works on Windows, macOS, and Linux
+profiler-pcap is a trimmed fork of [wlanpi-profiler](https://github.com/WLAN-Pi/wlanpi-profiler)
+that keeps only its `--pcap` mode: it reads 802.11 (re)association requests
+from a capture file and reports what each client supports. Live capture,
+the fake AP, hostapd and the WLAN Pi integration are gone, so it runs on
+Windows, macOS and Linux without a special Wi-Fi adapter or root.
 
 ## What capabilities are detected?
 
-Profiler detects **40+ client capabilities** across multiple Wi-Fi generations:
+40+ client capabilities across Wi-Fi generations:
 
-**Wi-Fi standards:**
+- 802.11n (Wi-Fi 4): HT capabilities, spatial streams
+- 802.11ac (Wi-Fi 5): VHT capabilities, MCS, 160 MHz, beamforming
+- 802.11ax (Wi-Fi 6/6E): HE capabilities, TWT, UORA, BSR, 6 GHz
+- 802.11be (Wi-Fi 7): EHT capabilities, MLO, 320 MHz
+- 802.11k/r/v/w, RSN/RSNX (WPA3, SAE H2E), power and supported channels
 
-- 802.11n (Wi-Fi 4) - HT capabilities, spatial streams
-- 802.11ac (Wi-Fi 5) - VHT capabilities, MCS, 160 MHz, beamforming
-- 802.11ax (Wi-Fi 6/6E) - HE capabilities, TWT, OFDMA, BSS Color
-- 802.11be (Wi-Fi 7) - EHT capabilities, MLO, 320 MHz
+See [CAPABILITY_LOGIC.md](CAPABILITY_LOGIC.md) for how each one is derived.
 
-**Management and security:**
+## Install
 
-- 802.11k - Radio resource management
-- 802.11r - Fast roaming (FT)
-- 802.11v - BSS transition management
-- 802.11w - Protected management frames
-- WPA3/SAE - Modern security with SAE Hash-to-Element
+Python 3.13 or newer:
 
-[See complete capability list](CAPABILITY_LOGIC.md)
-
-## Quick start
-
-### Start profiling
-
-```bash
-sudo profiler
+```
+pip install .
 ```
 
-### Connect a client
+## Usage
 
-1. Look for SSID "Profiler xxx" (where xxx is last 3 chars of eth0 MAC)
-2. Connect using passphrase: `profiler`
-3. Profiler captures the association request and displays results
-
-### View results
-
-- **Web interface:** `http://<WLAN_Pi_IP>/profiler`
-- **File system:** `/var/www/html/profiler/`
-- **Terminal:** Real-time text output
-
-[Full quick start guide →](docs/user/QUICKSTART.md)
-
-## Installation
-
-Profiler is included in the WLAN Pi image as a Debian package.
-
-### Upgrade on WLAN Pi OS v3 (R4, M4, M4+, Pro)
-
-```bash
-sudo apt update
-sudo apt install wlanpi-profiler
+```
+profiler --pcap capture.pcapng
+profiler --pcap capture.pcapng --pdf
+profiler --pcap capture.pcap --files_path ./reports
 ```
 
-### Install on other systems
+| Option | Meaning |
+| --- | --- |
+| `--pcap PCAP` | `.pcap`, `.pcapng` or `.cap` file to analyze (required) |
+| `--pdf` | also write all results of the run to one PDF file in the current directory |
+| `--files_path PATH` | where reports are saved (default below) |
+| `--debug` | debug logging |
+| `--version`, `-V` | print the version |
 
-See [installing with pipx](INSTALLING_WITH_PIPX.md).
+The capture needs radiotap headers for the band and channel to be known;
+without them both are reported as unknown.
 
-### Requirements
+## Output
 
-- Adapter with monitor mode and packet injection support
-- Tested: mt76x2u, mt7921u (a8000), mt7921e, iwlwifi (ax200, ax210, be200)
-- Elevated permissions (sudo)
+Reports go to `--files_path`, or by default to:
 
-## Documentation
+- Windows: `%LOCALAPPDATA%\profiler-pcap`
+- macOS: `~/Library/Application Support/profiler-pcap`
+- Linux: `$XDG_DATA_HOME/profiler-pcap` or `~/.local/share/profiler-pcap`
 
-- [Quick start guide](docs/user/QUICKSTART.md) - Get up and running
-- [Configuration guide](docs/user/CONFIGURATION.md) - Customize settings
-- [Command line usage](docs/user/CLI_USAGE.md) - CLI reference
-- [Full documentation index](docs/README.md)
-
-## Key features
-
-### AP mode (default in v2.0.0)
-
-Uses hostapd for faster client discovery (1-2 seconds vs 10+ seconds in legacy mode).
-
-- Hostapd handles probe responses at driver level
-- Monitor mode VIF captures association requests
-- Requires adapter supporting simultaneous AP + monitor mode
-
-[Learn more about AP mode →](docs/user/CONFIGURATION.md#ap-mode)
-
-### Security modes
-
-| Mode | WPA2 | WPA3 | 802.11r | 802.11be |
-|------|------|------|---------|----------|
-| ft-wpa3-mixed (default) | Yes | Yes | Yes | Yes |
-| wpa3-mixed | Yes | Yes | No | Yes |
-| ft-wpa2 | Yes | No | Yes | Auto-disabled |
-| wpa2 | Yes | No | No | Auto-disabled |
-
-[See all security options →](docs/user/CONFIGURATION.md#security-settings)
-
-### External monitoring
-
-Profiler writes JSON files for integration with other tools:
-
-- **Status file:** `/run/wlanpi-profiler.status.json` - Real-time lifecycle state
-- **Info file:** `/run/wlanpi-profiler.info.json` - Operational metrics
-- **State file:** `/var/lib/wlanpi-profiler/state.json` - Persistent session data
-
-[Learn about monitoring →](docs/MONITORING.md)
-
-## Usage examples
-
-### Basic usage
-
-```bash
-# Start with defaults
-sudo profiler
-
-# Use specific channel
-sudo profiler -c 48
-
-# Custom SSID
-sudo profiler -s "My Profiler"
+```
+clients/<mac>/<mac>_<band>.txt    text report (also printed to the console)
+clients/<mac>/<mac>_<band>.json   schema v2 JSON, see CAPABILITY_LOGIC.md
+clients/<mac>/<mac>_<band>.pcap   the analyzed association request
+reports/profiler-YYYY-MM-DD.csv   one row per client, appended per day
 ```
 
-### Pcap analysis
+With `--pdf`, `profiler-YYYY-MM-DD_HH-MM-SS.pdf` (one per run) is written
+to the directory profiler is run from, not to `--files_path`.
+It opens with a table of contents (capture file name, date and time; one
+linked line per client: MAC - manufacturer and model - band ... page).
 
-```bash
-# Analyze existing capture
-profiler --pcap capture.pcap
+The model comes from the WPS element of the client's association or probe
+requests in the same capture. Most clients do not send one; then only the
+OUI manufacturer is shown.
+
+A client is analyzed once per band and distinct set of capabilities:
+repeated association requests on the same band with identical capabilities
+are skipped.
+
+The PDF uses Arial (Windows, macOS) or DejaVu Sans (Linux) from the system.
+Without either, it falls back to a built-in font and replaces characters
+outside Latin-1 with `?`.
+
+## Development
+
+```
+pip install -r requirements.txt -r extras.txt
+pip install -e . --no-deps
+pytest -q
+ruff check profiler tests && ruff format --check profiler tests && mypy profiler
 ```
 
-### Common configurations
+`tests/pcaps` holds the sample captures the tests run against.
 
-```bash
-# WPA2-only clients
-sudo profiler --security-mode wpa2
+## Standalone builds
 
-# Passive listening mode
-sudo profiler --listen-only -c 100
+`python packaging/build.py` builds a one-file `dist/profiler` (`dist\profiler.exe`
+on Windows) with PyInstaller, in a venv that has `requirements.txt`, the
+package and `pyinstaller` installed. PyInstaller cannot cross-compile: a build
+runs only on the OS and CPU architecture it was made on.
 
-# Debug logging
-sudo profiler --debug
+The `Build` GitHub Actions workflow does this on every push to `main`, on
+`v*` tags and on demand (Actions → Build → Run workflow), smoke-tests each
+build with `--pdf`, and attaches them to the run:
+
+| Artifact | For |
+|---|---|
+| `profiler-macos-arm64` | Macs with Apple silicon (M1 and later) |
+| `profiler-macos-x86_64` | Intel Macs |
+| `profiler-windows-x64` | Windows 10/11 x64 |
+
+On macOS, unpack the `.tar.gz` from the artifact zip. The build is not signed
+with an Apple Developer ID or notarized, so Gatekeeper blocks a downloaded
+copy; clear the quarantine flag once, then run it:
+
+```sh
+tar -xzf profiler-macos-arm64.tar.gz
+xattr -d com.apple.quarantine profiler
+./profiler --pcap capture.pcap --pdf
 ```
-
-[More CLI examples →](docs/user/CLI_USAGE.md)
-
-## Hardware test suite
-
-Validate your installation with the built-in test suite:
-
-```bash
-sudo profiler test
-```
-
-Tests include:
-
-- Hostapd binary and permissions
-- Configuration and directories
-- Interface discovery and capabilities
-- Interface staging for monitor mode
-
-[Testing documentation →](docs/developer/TESTING.md)
-
-## Building from source
-
-Developers can build Debian packages locally:
-
-```bash
-# Build for the host architecture (needs podman or docker)
-./build-package-native.sh
-
-# Build for a WLAN Pi (arm64) from an x86_64 host (needs podman or docker)
-ARCH=arm64 ./build-package-native.sh
-
-# sbuild build on a Debian/Ubuntu host (needs sudo)
-./build-package-cross.sh
-```
-
-[Development guide →](DEVELOPMENT.md)
-
-## Contributing
-
-Contributions are welcome! Please read the [contributing guide](CONTRIBUTING.md) for details.
-
-## Support
-
-- **Documentation:** [Full docs index](docs/README.md)
-- **Issues:** Create a GitHub issue for bugs
-- **Discussions:** Use GitHub discussions for questions and ideas
-- **Known issues:** [See known issues](KNOWN_ISSUES.md)
-
-## Acknowledgments
-
-Thanks to Jerry Olla, Nigel Bowden, and the WLAN Pi community for their input and effort on the first versions of profiler. Without them, this project would not exist.
 
 ## License
 
-BSD-3-Clause
+BSD-3-Clause, see [LICENSE](LICENSE). Based on wlanpi-profiler by Josh
+Schmelzle and contributors, see [AUTHORS.rst](AUTHORS.rst).

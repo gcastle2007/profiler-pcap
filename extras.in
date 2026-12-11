@@ -1,6 +1,5 @@
 ruff
 mypy
+pytest
 pytest-cov
-pytest-mock
 tox
-coverage-badge

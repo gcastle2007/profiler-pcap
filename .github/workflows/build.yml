@@ -1,0 +1,87 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+    paths-ignore:
+      - '**.md'
+      - .gitignore
+      - LICENSE
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+            arch: arm64
+          - os: macos-15-intel
+            target: macos-x86_64
+            arch: x86_64
+          - os: windows-2025
+            target: windows-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.22.3
+          pip install --no-deps .
+
+      - name: Build
+        run: python packaging/build.py
+
+      - name: Check architecture
+        if: runner.os == 'macOS'
+        run: |
+          archs=$(lipo -archs dist/profiler)
+          echo "dist/profiler: $archs"
+          test "$archs" = "${{ matrix.arch }}"
+
+      - name: Smoke test
+        run: |
+          mkdir smoke && cd smoke
+          ../dist/profiler --version
+          ../dist/profiler --pcap ../tests/pcaps/Apple_iPhone_SE_2020_PrivateMAC_76-32-e8-9e-27-da_2.4GHz.pcap --pdf --files_path out
+          ls profiler-*.pdf
+          find out -name '*.json' | grep -q .
+
+      # upload-artifact drops the executable bit; tar keeps it.
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: tar -czf profiler-${{ matrix.target }}.tar.gz -C dist profiler
+
+      - name: Upload (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: profiler-${{ matrix.target }}
+          path: profiler-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+      - name: Upload (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: profiler-${{ matrix.target }}
+          path: dist/profiler.exe
+          if-no-files-found: error
