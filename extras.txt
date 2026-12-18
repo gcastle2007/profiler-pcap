@@ -9,9 +9,7 @@ ast-serialize==0.13.1
 cachetools==7.2.0
     # via tox
 colorama==0.4.6
-    # via
-    #   pytest
-    #   tox
+    # via tox
 coverage[toml]==7.16.1
     # via pytest-cov
 distlib==0.4.3
@@ -47,7 +45,7 @@ pluggy==1.6.0
     #   tox
 pygments==2.21.0
     # via pytest
-pyproject-api==1.11.2
+pyproject-api==1.14.2
     # via tox
 pytest==9.2.0
     # via
@@ -63,7 +61,7 @@ ruff==0.17.6
     # via -r extras.in
 tomli-w==1.2.0
     # via tox
-tox==4.67.19
+tox==4.69.1
     # via -r extras.in
 typing-extensions==4.16.0
     # via mypy
